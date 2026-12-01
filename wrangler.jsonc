@@ -1,5 +1,15 @@
 {
-  "name": "collection-bot-fetch-probe",
+  "name": "collection-bot",
   "main": "src/index.js",
-  "compatibility_date": "2025-01-01"
+  "compatibility_date": "2025-01-01",
+  // cron 以 UTC 計：週日 01:00 UTC = 台灣週日 09:00
+  "triggers": { "crons": ["0 1 * * 0"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "collection-bot",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ]
 }

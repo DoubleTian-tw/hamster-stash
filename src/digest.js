@@ -1,0 +1,23 @@
+import { STATUS, countByStatus, archivedSince } from "./db.js";
+import { clip } from "./telegram.js";
+import { itemTitle } from "./notion.js";
+
+const ORDER = { 高: 0, 中: 1, 低: 2 };
+
+export async function buildDigest(db, now = new Date()) {
+  const since = new Date(now.getTime() - 7 * 86400000).toISOString();
+  const [pending, done] = await Promise.all([countByStatus(db, STATUS.PENDING), archivedSince(db, since)]);
+  if (!pending && !done.length) return "本週沒有新收藏。";
+  const lines = ["📬 每週收藏彙整", `待確認：${pending} 筆`, ""];
+  if (!done.length) lines.push("本週沒有新歸檔的項目。");
+  else {
+    lines.push(`本週新增已歸檔（${done.length} 筆）`);
+    done.sort((a, b) => (ORDER[a.importance] ?? 9) - (ORDER[b.importance] ?? 9) || a.created_at.localeCompare(b.created_at));
+    for (const it of done) lines.push(`\n【${it.importance}】${itemTitle(it)}\n標籤：${it.selected_tag}${it.url ? "\n" + it.url : ""}`);
+  }
+  return clip(lines.join("\n"));
+}
+
+export async function sendDigest(env, tg, db) {
+  await tg.sendMessage(Number(env.ALLOWED_TELEGRAM_USER_ID), await buildDigest(db));
+}
