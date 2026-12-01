@@ -40,5 +40,5 @@ export function makeDeps(over = {}) {
   return deps;
 }
 
-export const ENV = (db) => ({ DB: db, ALLOWED_TELEGRAM_USER_ID: "42", TELEGRAM_WEBHOOK_SECRET: "s3cret", TELEGRAM_BOT_TOKEN: "t" });
+export const ENV = (db) => ({ DB: db, ALLOWED_TELEGRAM_USER_ID: " 42\n", TELEGRAM_WEBHOOK_SECRET: "s3cret", TELEGRAM_BOT_TOKEN: "t" });
 export const msg = (text, extra = {}) => ({ message: { message_id: Math.floor(Math.random() * 1e6), from: { id: 42 }, chat: { id: 42 }, text, ...extra } });

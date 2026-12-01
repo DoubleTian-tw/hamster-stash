@@ -10,6 +10,7 @@ export function createTelegram(env) {
   async function call(method, body) {
     const res = await fetch(`${base}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const j = await res.json().catch(() => ({}));
+    console.log(JSON.stringify({ ev: "tg_call", method, http: res.status, ok: res.ok && j.ok !== false, error_code: j.error_code, description: j.description ? String(j.description).slice(0, 120) : undefined }));
     if (!res.ok || j.ok === false) throw new Error(`telegram ${method} ${res.status}`);
     return j.result;
   }

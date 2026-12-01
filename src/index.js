@@ -13,7 +13,9 @@ export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url);
     if (u.pathname !== "/telegram" || req.method !== "POST") return new Response("not found", { status: 404 });
-    if (!safeEqual(req.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET)) return new Response("unauthorized", { status: 401 });
+    const secretOk = safeEqual(req.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET);
+    console.log(JSON.stringify({ ev: "webhook", secretOk }));
+    if (!secretOk) return new Response("unauthorized", { status: 401 });
     let update;
     try { update = await req.json(); } catch { return new Response("bad request", { status: 400 }); }
     ctx.waitUntil(handleUpdate(update, env)); // 先回 200，避免 Telegram 因逾時重送

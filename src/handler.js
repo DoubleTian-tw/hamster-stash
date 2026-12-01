@@ -111,14 +111,19 @@ async function handleCallback(cb, env, d) {
 /** 處理一則 Telegram update。只接受 ALLOWED_TELEGRAM_USER_ID，其餘靜默忽略。 */
 export async function handleUpdate(update, env, deps) {
   const from = update.message?.from?.id ?? update.callback_query?.from?.id;
-  if (!env.ALLOWED_TELEGRAM_USER_ID || String(from) !== String(env.ALLOWED_TELEGRAM_USER_ID)) return;
+  const allowed = String(env.ALLOWED_TELEGRAM_USER_ID ?? "").trim();
+  const kind = update.callback_query ? "callback" : update.message?.photo?.length ? "photo" : update.message ? "message" : "other";
+  const match = !!allowed && from != null && String(from).trim() === allowed;
+  // 診斷日誌：只記布林與類型，不記 id、內文、secret
+  console.log(JSON.stringify({ ev: "update", kind, hasFrom: from != null, allowedConfigured: !!allowed, match }));
+  if (!match) return;
   const d = deps || defaultDeps(env);
   try {
     if (update.callback_query) await handleCallback(update.callback_query, env, d);
     else if (update.message?.photo?.length) await handlePhoto(update.message, env, d);
     else if (update.message) await handleText(update.message, env, d);
   } catch (e) {
-    console.error("handleUpdate failed:", e?.message);
+    console.error(JSON.stringify({ ev: "handle_error", name: e?.name, msg: String(e?.message || "").slice(0, 120) }));
     const chat = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
     if (chat) await d.tg.sendMessage(chat, "處理時發生未預期的錯誤，請稍後再試。").catch(() => {});
   }
