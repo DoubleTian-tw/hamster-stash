@@ -79,16 +79,22 @@ describe("notion", () => {
   it("送出對應欄位", async () => {
     const f = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: "p1" }) });
     vi.stubGlobal("fetch", f);
-    const id = await archiveToNotion({ NOTION_TOKEN: "n", NOTION_DATABASE_ID: "d" }, { title: "T", url: "https://u", summary: "S", selected_tag: "其他", importance: "高" });
+    const id = await archiveToNotion({ NOTION_TOKEN: "n", NOTION_DATA_SOURCE_ID: "d" }, { title: "T", url: "https://u", summary: "S", selected_tag: "其他", importance: "高" });
     expect(id).toBe("p1");
     const body = JSON.parse(f.mock.calls[0][1].body);
-    expect(body.parent.database_id).toBe("d");
+    expect(body.parent).toEqual({ type: "data_source_id", data_source_id: "d" });
+    expect(f.mock.calls[0][1].headers["Notion-Version"]).toBe("2026-12-01");
     expect(Object.keys(body.properties).sort()).toEqual(["摘要", "日期", "標題", "標籤", "狀態", "連結", "重要度"].sort());
     expect(body.properties.狀態.select.name).toBe("已歸檔");
   });
   it("非 2xx 丟錯", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 400, text: async () => "bad" }));
     await expect(archiveToNotion({}, { summary: "", selected_tag: "x", importance: "高" })).rejects.toThrow("notion 400");
+  });
+  it("錯誤訊息不外洩 token", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => "bad token ntn_abc123XYZ and mytoken" }));
+    const err = await archiveToNotion({ NOTION_TOKEN: "mytoken" }, { summary: "", selected_tag: "x", importance: "高" }).catch((e) => e);
+    expect(err.message).not.toMatch(/mytoken|ntn_abc123XYZ/);
   });
   it("標題備援", () => {
     expect(itemTitle({ raw_text: "\n第一行\n二" })).toBe("第一行");

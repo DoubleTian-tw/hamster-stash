@@ -25,7 +25,7 @@
 | 狀態 | select | 至少要有 `已歸檔`（Bot 目前只寫入這個值） |
 | 日期 | date | 歸檔當天（台灣時區） |
 
-建立 Notion integration，並在資料庫右上角「⋯ → Connections」把 integration 加進去。`NOTION_DATABASE_ID` 是資料庫網址中 `?v=` 前面那串 32 碼。
+建立 Notion integration，並在資料庫右上角「⋯ → Connections」把 integration 加進去。寫入使用 Notion-Version `2026-12-01`。
 
 ## Secrets 清單（用 `npx wrangler secret put <名稱>` 自行貼上，勿寫入程式或 commit）
 
@@ -36,7 +36,7 @@
 | `ALLOWED_TELEGRAM_USER_ID` | 你的 Telegram 數字 ID（可傳訊息給 `@userinfobot` 查詢） |
 | `GEMINI_API_KEY` | Google AI Studio 免費金鑰 |
 | `NOTION_TOKEN` | Notion integration 的 Internal Integration Secret |
-| `NOTION_DATABASE_ID` | 上述資料庫 ID |
+| `NOTION_DATA_SOURCE_ID` | 資料庫的 data source ID（Notion API 2025-09-03 起以 data source 為寫入 parent；ID 不是機密，目前值為 `42946025-8e55-81ec-a055-000b44e31aa4`）。可在資料庫 ⋯ → 「Manage data sources」複製，或用 `GET /v1/databases/{id}` 的 `data_sources` 取得 |
 
 ## 部署
 

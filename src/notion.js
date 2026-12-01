@@ -21,12 +21,15 @@ export async function archiveToNotion(env, item) {
   if (item.url) props.連結 = { url: item.url };
   const res = await fetch("https://api.notion.com/v1/pages", {
     method: "POST",
-    headers: { Authorization: `Bearer ${env.NOTION_TOKEN}`, "Notion-Version": "2022-06-28", "content-type": "application/json" },
-    body: JSON.stringify({ parent: { database_id: env.NOTION_DATABASE_ID }, properties: props }),
+    headers: { Authorization: `Bearer ${env.NOTION_TOKEN}`, "Notion-Version": "2026-12-01", "content-type": "application/json" },
+    body: JSON.stringify({ parent: { type: "data_source_id", data_source_id: env.NOTION_DATA_SOURCE_ID }, properties: props }),
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
-    const detail = (await res.text().catch(() => "")).slice(0, 200);
+    // 錯誤訊息只帶狀態碼與截短的回應內容，並遮掉任何疑似 token，避免外洩
+    let detail = (await res.text().catch(() => "")).slice(0, 200);
+    for (const secret of [env.NOTION_TOKEN].filter(Boolean)) detail = detail.split(secret).join("[redacted]");
+    detail = detail.replace(/\b(secret_|ntn_)[A-Za-z0-9_-]+/g, "[redacted]");
     throw new Error(`notion ${res.status} ${detail}`);
   }
   return (await res.json()).id;
