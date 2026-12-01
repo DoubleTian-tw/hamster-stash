@@ -3,12 +3,12 @@
   "main": "src/index.js",
   "compatibility_date": "2025-01-01",
   // cron 以 UTC 計：週日 01:00 UTC = 台灣週日 09:00
-  "triggers": { "crons": ["0 1 * * 0"] },
+  "triggers": { "crons": ["0 1 * * SUN"] },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "collection-bot",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_id": "c47de13c-dcf2-4beb-b0f3-daf6e535109e",
       "migrations_dir": "migrations"
     }
   ]
