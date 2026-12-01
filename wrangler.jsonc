@@ -1,0 +1,5 @@
+{
+  "name": "collection-bot-fetch-probe",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-01"
+}
