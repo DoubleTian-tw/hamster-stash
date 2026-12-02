@@ -63,5 +63,6 @@ export async function archiveToNotion(env, item) {
     detail = detail.replace(/\b(secret_|ntn_)[A-Za-z0-9_-]+/g, "[redacted]");
     throw new Error(`notion ${res.status} ${detail}`);
   }
-  return (await res.json()).id;
+  const j = await res.json();
+  return { id: j.id, url: j.url || null };
 }
