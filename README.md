@@ -15,7 +15,10 @@
   - 回覆（reply）Bot 的收藏訊息並貼文字或照片 → 直接綁定，不出選單。
   - 補完用「原始內容＋補充」重算，發新訊息並讓舊按鈕失效。照片取 ≤1280px 版本。
   - 待指派內容存在 D1 `pending_inputs`，沒按按鈕就靜置；每週彙整的 cron 順便清掉超過 7 天的紀錄。
-- 指令：`/start`、`/help`、`/pending`（待確認前 10 筆）、`/save 內容`。
+- 指令：`/start`（三步驟導覽＋「看全部指令」按鈕，並呼叫 `setMyCommands` 更新指令選單）、`/help`、`/pending`（待確認前 10 筆）、`/save 內容`、`/remove`（待確認／未摘要前 10 筆）。
+- **不收藏**：確認訊息與「未摘要」回覆都有「🗑 不收藏」按鈕，按下後再確認一次，狀態改為「已取消」、不寫 Notion。已歸檔的項目 Bot 不提供移除，會提示到 Notion 刪除。已取消的連結之後再傳可重新收藏。
+- 所有訊息都附原始連結（D1 `original_url`，未去追蹤參數），歸檔完成訊息有「在 Notion 開啟」「原始貼文」兩顆按鈕；Bot 訊息一律關閉連結預覽。
+- Bot 簡介（`setMyDescription`）程式不會設定，請自行在 `@BotFather` 貼上。
 - 標籤按鈕（兩個候選＋「其他標籤…」展開五類）與重要度（高／中／低）**都選好**才寫入 Notion（欄位＋頁面內文），狀態設為「已歸檔」。沒回應就維持「待確認」。
 - Gemini 503／429／逾時最多重試 1 次；失敗時存成「未摘要」並用白話回覆（重傳同連結會重新處理）。Notion 寫入失敗時保留「待確認」並回報，不自動重試。
 - 排程：`0 1 * * SUN`（UTC）＝台灣週日 09:00。內容：待確認筆數＋近 7 天已歸檔項目（高→中→低）。
@@ -78,7 +81,7 @@ unset TG_SECRET TG_TOKEN
 ```sh
 npm test                                              # Vitest（mock fetch／Gemini／Telegram／Notion／D1）
 printf 'TELEGRAM_WEBHOOK_SECRET=local\nALLOWED_TELEGRAM_USER_ID=<你的ID>\n' > .dev.vars   # 已在 .gitignore
-npx wrangler d1 migrations apply collection-bot --local   # 0001、0002
+npx wrangler d1 migrations apply collection-bot --local   # 0001～0003
 npx wrangler dev --test-scheduled                     # 另可 curl "localhost:8787/__scheduled?cron=0+1+*+*+SUN" 測彙整
 ```
 

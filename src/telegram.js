@@ -15,7 +15,9 @@ export function createTelegram(env) {
     return j.result;
   }
   return {
-    sendMessage: (chat_id, text, extra = {}) => call("sendMessage", { chat_id, text: clip(text), disable_web_page_preview: true, ...extra }),
+    sendMessage: (chat_id, text, extra = {}) => call("sendMessage", { chat_id, text: clip(text), link_preview_options: { is_disabled: true }, ...extra }),
+    editText: (chat_id, message_id, text) => call("editMessageText", { chat_id, message_id, text: clip(text), link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: [] } }),
+    setMyCommands: () => call("setMyCommands", { commands: COMMANDS, scope: { type: "default" } }),
     editReplyMarkup: (chat_id, message_id, reply_markup) => call("editMessageReplyMarkup", { chat_id, message_id, reply_markup }),
     answerCallback: (id, text) => call("answerCallbackQuery", { callback_query_id: id, text }),
     async downloadPhoto(file_id) {
@@ -37,6 +39,14 @@ export function pickPhoto(photos) {
   return (ok.length ? ok[ok.length - 1] : sorted[0]).file_id;
 }
 
+export const COMMANDS = [
+  { command: "pending", description: "查看待確認的收藏" },
+  { command: "save", description: "補內容或存純文字" },
+  { command: "remove", description: "移除待確認的項目" },
+  { command: "help", description: "使用說明" },
+];
+export const COMMAND_LINE = "指令：/pending /save /remove /help";
+
 export const IMPORTANCE = ["高", "中", "低"];
 
 export function keyboard(item, allTags, expanded = false) {
@@ -52,14 +62,19 @@ export function keyboard(item, allTags, expanded = false) {
     rows.push([{ text: "其他標籤…", callback_data: `more:${item.id}` }]);
   }
   rows.push(IMPORTANCE.map((p) => ({ text: mark(item.importance === p, `重要度 ${p}`), callback_data: `p:${item.id}:${p}` })));
+  rows.push([{ text: "🗑 不收藏", callback_data: `rm:${item.id}` }]);
   return { inline_keyboard: rows };
 }
 
 const parseArr = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; } };
 
 /** 回覆內容：標題、one_liner、前 3 條重點；被截斷加警示。其餘歸檔後在 Notion 看。 */
+export const linkOf = (item) => item.original_url || item.url || null;
+export const linkText = (item) => linkOf(item) || "（無連結）";
+
 export function formatSummary(item, r) {
   const lines = [];
+  if (linkOf(item)) lines.push(`🔗 ${linkOf(item)}`, "");
   if (item.is_truncated) lines.push("⚠️ 原文被截斷，可能不完整", "");
   lines.push(`📌 ${item.title}`, "", item.one_liner || item.summary || "");
   const kp = parseArr(item.key_points).slice(0, 3);
@@ -67,6 +82,11 @@ export function formatSummary(item, r) {
   if (r?.needsScreenshot) lines.push("", "內容看起來不完整。請優先貼上原文文字（長按複製後用 /save 貼上，或回覆這則訊息），複製不到再傳截圖。");
   lines.push("", "請選擇標籤與重要度（兩個都選好才會歸檔）：");
   return lines.join("\n");
+}
+
+export function pendingMenuText(items) {
+  if (!items.length) return "這段內容要放到哪一則？\n（目前沒有待補內容的項目，可存成新收藏）";
+  return clip("這段內容要放到哪一則？\n" + items.map((it, i) => `${i + 1}. ${it.title || "未命名"}\n   ${linkText(it)}`).join("\n"));
 }
 
 export function pendingMenu(pid, items) {

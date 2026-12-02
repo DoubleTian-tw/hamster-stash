@@ -88,7 +88,9 @@ describe("telegram helpers", () => {
 describe("digest", () => {
   const add = (db, o) => db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,title,selected_tag,importance,status,created_at) VALUES (1,?,'k'||?,?,?,?,?,?,?)").run(o.m, o.m, o.url ?? null, o.title, o.tag ?? "其他", o.imp ?? null, o.status, o.at ?? new Date().toISOString());
   it("無項目", async () => {
-    expect(await buildDigest(makeDb())).toBe("本週沒有新收藏。");
+    const t = await buildDigest(makeDb());
+    expect(t.startsWith("本週沒有新收藏。")).toBe(true);
+    expect(t.endsWith("指令：/pending /save /remove /help")).toBe(true);
   });
   it("待確認筆數＋依重要度排序、排除舊的", async () => {
     const db = makeDb();
@@ -109,7 +111,7 @@ describe("notion", () => {
     const f = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: "p1" }) });
     vi.stubGlobal("fetch", f);
     const id = await archiveToNotion({ NOTION_TOKEN: "n", NOTION_DATA_SOURCE_ID: "d" }, { title: "T", url: "https://u", one_liner: "S", selected_tag: "其他", importance: "高" });
-    expect(id).toBe("p1");
+    expect(id).toEqual({ id: "p1", url: null });
     const body = JSON.parse(f.mock.calls[0][1].body);
     expect(body.parent).toEqual({ type: "data_source_id", data_source_id: "d" });
     expect(f.mock.calls[0][1].headers["Notion-Version"]).toBe("2026-12-01");

@@ -44,7 +44,7 @@ describe("連結收藏", () => {
     const db = makeDb();
     const d = makeDeps({ summarize: async () => R({ is_truncated: true, needsScreenshot: true, reason: "r" }) });
     await send(db, d, msg("https://example.com/a"));
-    expect(d.sent[0].text.startsWith("⚠️ 原文被截斷，可能不完整")).toBe(true);
+    expect(d.sent[0].text.split("\n").slice(0, 3).join("\n")).toContain("⚠️ 原文被截斷，可能不完整");
     expect(d.sent[0].text).toContain("請優先貼上原文文字");
   });
 
@@ -103,7 +103,7 @@ describe("純文字與指令", () => {
     const db = makeDb(), d = makeDeps();
     await send(db, d, msg("/start"));
     await send(db, d, msg("/help"));
-    expect(d.sent[0].text).toContain("/save");
+    expect(d.sent[0].text).toContain("分享");
     expect(d.sent[1].text).toContain("/pending");
   });
   it("/pending 列待確認（最多 10 筆）", async () => {
@@ -160,14 +160,14 @@ describe("/save 與補內容", () => {
     await send(db, d, msg("補的原文", { reply_to_message: { message_id: botMid, from: { is_bot: true } } }));
     expect(sum).toHaveBeenCalledTimes(2);
     expect(sum.mock.calls[1][1]).toContain("補的原文");
-    expect(d.sent.some((s) => s.text === "這段內容要放到哪一則？")).toBe(false);
+    expect(d.sent.some((s) => s.text.includes("這段內容要放到哪一則？"))).toBe(false);
   });
   it("單獨照片→選單；回覆收藏訊息的照片→直接綁定並下載圖檔給 Gemini", async () => {
     const { db, d, sum } = await setup();
     const photo = [{ file_id: "s", width: 90, height: 90 }, { file_id: "l", width: 1280, height: 960 }, { file_id: "xl", width: 2560, height: 1920 }];
     const dl = vi.fn(async () => ({ base64: "AA", mimeType: "image/jpeg" })); d.tg.downloadPhoto = dl;
     await send(db, d, msg(undefined, { photo }));
-    expect(d.sent.at(-1).text).toBe("這段內容要放到哪一則？");
+    expect(d.sent.at(-1).text).toContain("這段內容要放到哪一則？");
     const botMid = rows(db)[0].bot_message_id;
     await send(db, d, msg(undefined, { photo, reply_to_message: { message_id: botMid, from: { is_bot: true } } }));
     expect(dl).toHaveBeenCalledWith("l"); // ≤1280px 的最大版本
