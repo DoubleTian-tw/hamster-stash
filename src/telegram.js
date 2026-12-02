@@ -54,3 +54,23 @@ export function keyboard(item, allTags, expanded = false) {
   rows.push(IMPORTANCE.map((p) => ({ text: mark(item.importance === p, `重要度 ${p}`), callback_data: `p:${item.id}:${p}` })));
   return { inline_keyboard: rows };
 }
+
+const parseArr = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; } };
+
+/** 回覆內容：標題、one_liner、前 3 條重點；被截斷加警示。其餘歸檔後在 Notion 看。 */
+export function formatSummary(item, r) {
+  const lines = [];
+  if (item.is_truncated) lines.push("⚠️ 原文被截斷，可能不完整", "");
+  lines.push(`📌 ${item.title}`, "", item.one_liner || item.summary || "");
+  const kp = parseArr(item.key_points).slice(0, 3);
+  if (kp.length) lines.push("", ...kp.map((p) => `• ${p}`));
+  if (r?.needsScreenshot) lines.push("", "內容看起來不完整。請優先貼上原文文字（長按複製後用 /save 貼上，或回覆這則訊息），複製不到再傳截圖。");
+  lines.push("", "請選擇標籤與重要度（兩個都選好才會歸檔）：");
+  return lines.join("\n");
+}
+
+export function pendingMenu(pid, items) {
+  const rows = items.map((it) => [{ text: String(it.title || it.url || "未命名").slice(0, 20), callback_data: `s:${pid}:${it.id}` }]);
+  rows.push([{ text: "存成新收藏", callback_data: `sn:${pid}` }, { text: "取消", callback_data: `sc:${pid}` }]);
+  return { inline_keyboard: rows };
+}

@@ -1,109 +1,234 @@
 import { describe, it, expect, vi } from "vitest";
 import { handleUpdate } from "../src/handler.js";
-import { makeDb, makeDeps, ENV, msg } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, R } from "./helpers.js";
 import { GeminiError } from "../src/gemini.js";
 
-const cb = (data, id = 1) => ({ callback_query: { id: "c", from: { id: 42 }, data, message: { message_id: 101, chat: { id: 42 } } } });
+const cb = (data, mid = 101) => ({ callback_query: { id: "c", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 } } } });
+const rows = (db) => db.raw.prepare("SELECT * FROM items ORDER BY id").all();
+const send = (db, d, u) => handleUpdate(u, ENV(db), d);
 
-describe("handleUpdate", () => {
+describe("連結收藏", () => {
   it("忽略非授權使用者（不回覆）", async () => {
     const db = makeDb(), d = makeDeps();
-    await handleUpdate({ message: { message_id: 1, from: { id: 7 }, chat: { id: 7 }, text: "hi" } }, ENV(db), d);
+    await send(db, d, { message: { message_id: 1, from: { id: 7 }, chat: { id: 7 }, text: "hi" } });
     expect(d.sent).toHaveLength(0);
-    expect(db.raw.prepare("SELECT COUNT(*) c FROM items").get().c).toBe(0);
+    expect(rows(db)).toHaveLength(0);
   });
 
-  it("網址 → 摘要 → 兩個候選標籤＋重要度按鈕，狀態待確認", async () => {
+  it("單連結：標題／平台入庫、回覆只含標題＋one_liner＋前 3 重點、按鈕齊全", async () => {
     const db = makeDb(), d = makeDeps();
-    await handleUpdate(msg("看這個 https://www.threads.com/share/abc"), ENV(db), d);
-    const item = db.raw.prepare("SELECT * FROM items").get();
-    expect(item.status).toBe("待確認");
-    expect(item.url).toBe("https://www.threads.com/share/abc");
+    await send(db, d, msg("看這個 https://www.threads.com/share/abc?igsh=1"));
+    const it = rows(db)[0];
+    expect(it).toMatchObject({ status: "待確認", platform: "Threads", title: "主題：結論", one_liner: "一句話", url_norm: "https://threads.com/share/abc" });
+    const t = d.sent[0].text;
+    expect(t).toContain("主題：結論");
+    expect(t).toContain("• p3");
+    expect(t).not.toContain("p4");
+    expect(t.length).toBeLessThanOrEqual(4096);
     const kb = d.sent[0].extra.reply_markup.inline_keyboard;
     expect(kb[0].map((b) => b.text)).toEqual(["AI 新聞", "其他"]);
-    expect(kb[1][0].text).toContain("其他標籤");
     expect(kb[2].map((b) => b.text)).toEqual(["重要度 高", "重要度 中", "重要度 低"]);
   });
 
-  it("需要截圖時提示；下一張照片綁定該項目並重算", async () => {
+  it("連結旁的文字作為參考內容給 Gemini；社群貼文略過 og:title", async () => {
+    const db = makeDb(), summarize = vi.fn(async () => R());
+    const d = makeDeps({ summarize, fetchPage: async () => ({ ok: true, title: "某人 (@x) on Threads", description: "內文" }) });
+    await send(db, d, msg("標題文字 https://www.threads.com/share/abc"));
+    const text = summarize.mock.calls[0][1];
+    expect(text).toContain("標題文字");
+    expect(text).toContain("內文");
+    expect(text).not.toContain("@x");
+  });
+
+  it("截斷警示由程式加在最前面；needsScreenshot 用新提示文案", async () => {
     const db = makeDb();
-    const sum = vi.fn()
-      .mockResolvedValueOnce({ summary: "x", tags: ["其他", "AI 新聞"], needsScreenshot: true, reason: "內文被截斷" })
-      .mockResolvedValueOnce({ summary: "y", tags: ["技術文章", "其他"], needsScreenshot: true, reason: "仍要截圖" });
-    const d = makeDeps({ summarize: sum });
-    await handleUpdate(msg("https://example.com/a"), ENV(db), d);
-    expect(d.sent[0].text).toContain("補一張截圖");
-    await handleUpdate(msg(undefined, { photo: [{ file_id: "s", width: 90, height: 90 }, { file_id: "l", width: 1280, height: 960 }] , text: undefined}), ENV(db), d);
-    expect(sum.mock.calls[1][2]).toEqual({ base64: "AAAA", mimeType: "image/jpeg" });
-    const rows = db.raw.prepare("SELECT * FROM items").all();
-    expect(rows).toHaveLength(1);
-    expect(rows[0].summary).toBe("y");
-    expect(rows[0].awaiting_screenshot).toBe(0); // 不再追問
+    const d = makeDeps({ summarize: async () => R({ is_truncated: true, needsScreenshot: true, reason: "r" }) });
+    await send(db, d, msg("https://example.com/a"));
+    expect(d.sent[0].text.startsWith("⚠️ 原文被截斷，可能不完整")).toBe(true);
+    expect(d.sent[0].text).toContain("請優先貼上原文文字");
   });
 
-  it("標籤與重要度都選定才寫 Notion 並標記已歸檔", async () => {
-    const db = makeDb(), archive = vi.fn(async () => "pg");
-    const d = makeDeps({ archive });
-    await handleUpdate(msg("https://example.com/a"), ENV(db), d);
-    await handleUpdate(cb("t:1:0"), ENV(db), d);
-    expect(archive).not.toHaveBeenCalled();
-    await handleUpdate(cb("p:1:高"), ENV(db), d);
-    expect(archive).toHaveBeenCalledTimes(1);
-    const it = db.raw.prepare("SELECT * FROM items").get();
-    expect(it).toMatchObject({ status: "已歸檔", notion_page_id: "pg", selected_tag: "AI 新聞", importance: "高" });
-    expect(d.sent.at(-1).text).toContain("已歸檔");
-    // 已歸檔後再按不會重複寫入
-    await handleUpdate(cb("p:1:低"), ENV(db), d);
-    expect(archive).toHaveBeenCalledTimes(1);
+  it("一則訊息最多 3 個連結，各一筆，超過提示分開傳", async () => {
+    const db = makeDb(), summarize = vi.fn(async () => R());
+    const d = makeDeps({ summarize });
+    await send(db, d, msg("https://a.com/1 https://a.com/2 https://a.com/3 https://a.com/4"));
+    expect(rows(db)).toHaveLength(3);
+    expect(summarize).toHaveBeenCalledTimes(3);
+    expect(d.sent[0].text).toContain("最多處理 3 個");
   });
 
-  it("可從完整五類選其他標籤", async () => {
-    const db = makeDb(), editSpy = vi.fn(async () => ({}));
-    const d = makeDeps(); d.tg.editReplyMarkup = editSpy;
-    await handleUpdate(msg("純文字內容"), ENV(db), d);
-    await handleUpdate(cb("more:1"), ENV(db), d);
-    const kb = editSpy.mock.calls[0][2].inline_keyboard.flat().map((b) => b.text);
-    expect(kb).toEqual(expect.arrayContaining(["AI 新聞", "技術文章", "工具與開源", "課程學習", "其他"]));
-    await handleUpdate(cb("t:1:3"), ENV(db), d);
-    expect(db.raw.prepare("SELECT selected_tag FROM items").get().selected_tag).toBe("課程學習");
+  it("重複連結（去追蹤參數後相同）：回已收藏過＋狀態，不呼叫 Gemini", async () => {
+    const db = makeDb(), summarize = vi.fn(async () => R());
+    const d = makeDeps({ summarize });
+    await send(db, d, msg("https://www.instagram.com/reel/AbC/"));
+    await send(db, d, msg("https://instagram.com/reel/AbC?igsh=zzz&utm_source=a"));
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(rows(db)).toHaveLength(1);
+    expect(d.sent.at(-1).text).toContain("已經收藏過了");
+    expect(d.sent.at(-1).text).toContain("待確認");
   });
 
-  it("Notion 失敗：保留待確認、回報、不自動重試", async () => {
-    const db = makeDb(), archive = vi.fn(async () => { throw new Error("notion 400"); });
-    const d = makeDeps({ archive });
-    await handleUpdate(msg("文字"), ENV(db), d);
-    await handleUpdate(cb("t:1:0"), ENV(db), d);
-    await handleUpdate(cb("p:1:中"), ENV(db), d);
-    expect(archive).toHaveBeenCalledTimes(1);
-    expect(db.raw.prepare("SELECT status FROM items").get().status).toBe("待確認");
-    expect(d.sent.at(-1).text).toContain("寫入 Notion 失敗");
-  });
-
-  it("Gemini 503：存為未摘要並以白話回覆", async () => {
+  it("Gemini 503：存為未摘要並以白話回覆；之後重傳同連結會重新處理", async () => {
     const db = makeDb();
     const d = makeDeps({ summarize: async () => { throw new GeminiError("http", 503); } });
-    await handleUpdate(msg("文字"), ENV(db), d);
-    expect(db.raw.prepare("SELECT status FROM items").get().status).toBe("未摘要");
+    await send(db, d, msg("https://example.com/x"));
+    expect(rows(db)[0].status).toBe("未摘要");
     expect(d.sent[0].text).toContain("忙線");
-    expect(d.sent[0].text).toContain("未摘要");
+    const d2 = makeDeps();
+    await send(db, d2, msg("https://example.com/x"));
+    expect(rows(db)).toHaveLength(1);
+    expect(rows(db)[0].status).toBe("待確認");
   });
 
-  it("抓取失敗且無其他文字：未摘要並回覆原因", async () => {
-    const db = makeDb();
-    const summarize = vi.fn();
+  it("抓取失敗且無其他文字：未摘要、不呼叫 Gemini", async () => {
+    const db = makeDb(), summarize = vi.fn();
     const d = makeDeps({ fetchPage: async () => ({ ok: false, reason: "對方網站回應 403" }), summarize });
-    await handleUpdate(msg("https://example.com/x"), ENV(db), d);
+    await send(db, d, msg("https://example.com/x"));
     expect(summarize).not.toHaveBeenCalled();
-    expect(db.raw.prepare("SELECT status FROM items").get().status).toBe("未摘要");
+    expect(rows(db)[0].status).toBe("未摘要");
     expect(d.sent[0].text).toContain("403");
   });
+});
 
-  it("同一則 Telegram 訊息重送不會重複處理", async () => {
+describe("純文字與指令", () => {
+  it("純文字閒聊：固定提示，不呼叫 Gemini、不建項目", async () => {
+    const db = makeDb(), summarize = vi.fn();
+    const d = makeDeps({ summarize });
+    await send(db, d, msg("今天好累"));
+    expect(summarize).not.toHaveBeenCalled();
+    expect(d.sent[0].text).toContain("我只收藏連結喔");
+    expect(rows(db)).toHaveLength(0);
+  });
+  it("/start /help", async () => {
     const db = makeDb(), d = makeDeps();
-    const u = msg("文字");
-    await handleUpdate(u, ENV(db), d);
-    await handleUpdate(u, ENV(db), d);
-    expect(db.raw.prepare("SELECT COUNT(*) c FROM items").get().c).toBe(1);
-    expect(d.sent).toHaveLength(1);
+    await send(db, d, msg("/start"));
+    await send(db, d, msg("/help"));
+    expect(d.sent[0].text).toContain("/save");
+    expect(d.sent[1].text).toContain("/pending");
+  });
+  it("/pending 列待確認（最多 10 筆）", async () => {
+    const db = makeDb(), d = makeDeps();
+    for (let i = 0; i < 12; i++) await send(db, d, msg(`https://a.com/${i}`));
+    d.sent.length = 0;
+    await send(db, d, msg("/pending"));
+    expect(d.sent[0].text.split("\n").filter((l) => /^\d+\./.test(l))).toHaveLength(10);
+    const e = makeDeps();
+    await send(makeDb(), e, msg("/pending"));
+    expect(e.sent[0].text).toContain("沒有待確認");
+  });
+});
+
+describe("/save 與補內容", () => {
+  async function setup(over = {}) {
+    const db = makeDb(), sum = vi.fn().mockResolvedValueOnce(R({ title: "舊標題", is_truncated: true, needsScreenshot: true })).mockResolvedValue(R({ title: "新標題" }));
+    const d = makeDeps({ summarize: sum, ...over });
+    await send(db, d, msg("https://example.com/a"));
+    return { db, d, sum };
+  }
+  it("/save 顯示選單：待補項目＋存成新收藏＋取消；不呼叫 Gemini", async () => {
+    const { db, d, sum } = await setup();
+    await send(db, d, msg("/save 原文很長"));
+    expect(sum).toHaveBeenCalledTimes(1);
+    const kb = d.sent.at(-1).extra.reply_markup.inline_keyboard.flat();
+    expect(kb.map((b) => b.text)).toEqual(["舊標題", "存成新收藏", "取消"]);
+    expect(kb.every((b) => b.callback_data.length <= 64)).toBe(true);
+    expect(db.raw.prepare("SELECT COUNT(*) c FROM pending_inputs").get().c).toBe(1);
+  });
+  it("選項目→補內容重算、舊按鈕失效、待指派被清掉", async () => {
+    const { db, d, sum } = await setup();
+    await send(db, d, msg("/save 原文很長"));
+    const edit = vi.fn(async () => ({})); d.tg.editReplyMarkup = edit;
+    await send(db, d, cb("s:1:1", 200));
+    expect(sum).toHaveBeenCalledTimes(2);
+    expect(sum.mock.calls[1][1]).toContain("原文很長");
+    expect(rows(db)[0]).toMatchObject({ title: "新標題", is_truncated: 0 });
+    expect(edit).toHaveBeenCalled(); // 舊訊息按鈕被清除
+    expect(db.raw.prepare("SELECT COUNT(*) c FROM pending_inputs").get().c).toBe(0);
+  });
+  it("舊訊息按鈕按下去提示已更新，不歸檔", async () => {
+    const { db, d } = await setup();
+    await send(db, d, msg("/save x")); await send(db, d, cb("s:1:1", 200));
+    const answer = vi.fn(async () => ({})); d.tg.answerCallback = answer;
+    const archive = vi.fn(); d.archive = archive;
+    await send(db, d, cb("p:1:高", 101)); // 舊訊息 id
+    expect(answer.mock.calls[0][1]).toContain("已更新");
+    expect(archive).not.toHaveBeenCalled();
+  });
+  it("回覆 Bot 的收藏訊息貼文字：直接綁定，不出選單", async () => {
+    const { db, d, sum } = await setup();
+    const botMid = rows(db)[0].bot_message_id;
+    await send(db, d, msg("補的原文", { reply_to_message: { message_id: botMid, from: { is_bot: true } } }));
+    expect(sum).toHaveBeenCalledTimes(2);
+    expect(sum.mock.calls[1][1]).toContain("補的原文");
+    expect(d.sent.some((s) => s.text === "這段內容要放到哪一則？")).toBe(false);
+  });
+  it("單獨照片→選單；回覆收藏訊息的照片→直接綁定並下載圖檔給 Gemini", async () => {
+    const { db, d, sum } = await setup();
+    const photo = [{ file_id: "s", width: 90, height: 90 }, { file_id: "l", width: 1280, height: 960 }, { file_id: "xl", width: 2560, height: 1920 }];
+    const dl = vi.fn(async () => ({ base64: "AA", mimeType: "image/jpeg" })); d.tg.downloadPhoto = dl;
+    await send(db, d, msg(undefined, { photo }));
+    expect(d.sent.at(-1).text).toBe("這段內容要放到哪一則？");
+    const botMid = rows(db)[0].bot_message_id;
+    await send(db, d, msg(undefined, { photo, reply_to_message: { message_id: botMid, from: { is_bot: true } } }));
+    expect(dl).toHaveBeenCalledWith("l"); // ≤1280px 的最大版本
+    expect(sum.mock.calls[1][2]).toEqual({ base64: "AA", mimeType: "image/jpeg" });
+  });
+  it("已歸檔的項目不能補內容", async () => {
+    const { db, d, sum } = await setup();
+    db.raw.prepare("UPDATE items SET status='已歸檔'").run();
+    const botMid = rows(db)[0].bot_message_id;
+    await send(db, d, msg("補", { reply_to_message: { message_id: botMid, from: { is_bot: true } } }));
+    expect(sum).toHaveBeenCalledTimes(1);
+    expect(d.sent.at(-1).text).toContain("已經歸檔");
+  });
+  it("存成新收藏：純文字→平台其他、連結空；含連結→照連結處理；取消→清除", async () => {
+    const { db, d } = await setup();
+    await send(db, d, msg("/save 一段純文字")); await send(db, d, cb("sn:1", 300));
+    const n = rows(db).at(-1);
+    expect(n).toMatchObject({ platform: "其他", url: null, status: "待確認" });
+    await send(db, d, msg("/save 看 https://example.com/zz")); await send(db, d, cb("sn:2", 301));
+    expect(rows(db).at(-1).url).toBe("https://example.com/zz");
+    await send(db, d, msg("/save 取消我")); await send(db, d, cb("sc:3", 302));
+    expect(db.raw.prepare("SELECT COUNT(*) c FROM pending_inputs").get().c).toBe(0);
+  });
+  it("失效選單提示", async () => {
+    const db = makeDb(), d = makeDeps(), answer = vi.fn(async () => ({})); d.tg.answerCallback = answer;
+    await send(db, d, cb("s:99:1"));
+    expect(answer.mock.calls[0][1]).toContain("失效");
+  });
+});
+
+describe("確認與歸檔", () => {
+  it("標籤與重要度都選定才寫 Notion，已歸檔後不重複", async () => {
+    const db = makeDb(), archive = vi.fn(async () => "pg"), d = makeDeps({ archive });
+    await send(db, d, msg("https://example.com/a"));
+    const mid = rows(db)[0].bot_message_id;
+    await send(db, d, cb("t:1:0", mid));
+    expect(archive).not.toHaveBeenCalled();
+    await send(db, d, cb("p:1:高", mid));
+    expect(archive).toHaveBeenCalledTimes(1);
+    expect(rows(db)[0]).toMatchObject({ status: "已歸檔", notion_page_id: "pg", selected_tag: "AI 新聞", importance: "高" });
+    await send(db, d, cb("p:1:低", mid));
+    expect(archive).toHaveBeenCalledTimes(1);
+  });
+  it("可展開其他標籤", async () => {
+    const db = makeDb(), edit = vi.fn(async () => ({})), d = makeDeps(); d.tg.editReplyMarkup = edit;
+    await send(db, d, msg("https://example.com/a"));
+    await send(db, d, cb("more:1", rows(db)[0].bot_message_id));
+    expect(edit.mock.calls.at(-1)[2].inline_keyboard.flat().map((b) => b.text)).toEqual(expect.arrayContaining(["技術文章", "工具與開源", "課程學習"]));
+  });
+  it("Notion 失敗：保留待確認並回報", async () => {
+    const db = makeDb(), archive = vi.fn(async () => { throw new Error("x"); }), d = makeDeps({ archive });
+    await send(db, d, msg("https://example.com/a"));
+    const mid = rows(db)[0].bot_message_id;
+    await send(db, d, cb("t:1:0", mid)); await send(db, d, cb("p:1:中", mid));
+    expect(rows(db)[0].status).toBe("待確認");
+    expect(d.sent.at(-1).text).toContain("寫入 Notion 失敗");
+  });
+  it("舊資料（無新欄位）仍可歸檔流程不出錯", async () => {
+    const db = makeDb(), d = makeDeps();
+    db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,summary,candidate_tags,status,bot_message_id,created_at) VALUES (42,5,'42:5:0','舊摘要','[\"其他\",\"AI 新聞\"]','待確認',500,'2026-01-01T00:00:00Z')").run();
+    await send(db, d, cb("t:1:4", 500)); await send(db, d, cb("p:1:低", 500));
+    expect(rows(db)[0].status).toBe("已歸檔");
   });
 });

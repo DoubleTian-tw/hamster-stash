@@ -1,32 +1,63 @@
-const rt = (s) => [{ type: "text", text: { content: String(s ?? "").slice(0, 2000) } }];
+const LIMIT = 2000;
+const rtChunks = (s) => {
+  s = String(s ?? "");
+  const out = [];
+  for (let i = 0; i < s.length; i += LIMIT) out.push({ type: "text", text: { content: s.slice(i, i + LIMIT) } });
+  return out.length ? out : [{ type: "text", text: { content: "" } }];
+};
 
 export function taipeiDate(d = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei" }).format(d); // YYYY-MM-DD
 }
 
 export function itemTitle(item) {
-  const t = item.title || (item.raw_text || "").split("\n").find((l) => l.trim()) || (item.summary || "").split("\n")[0] || "未命名收藏";
+  const t = item.title || (item.raw_text || "").split("\n").find((l) => l.trim()) || (item.one_liner || item.summary || "").split("\n")[0] || "未命名收藏";
   return t.trim().slice(0, 100);
+}
+
+const parse = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; } };
+
+const heading = (t) => ({ object: "block", type: "heading_2", heading_2: { rich_text: rtChunks(t) } });
+const para = (t) => ({ object: "block", type: "paragraph", paragraph: { rich_text: rtChunks(t) } });
+const bullet = (t) => ({ object: "block", type: "bulleted_list_item", bulleted_list_item: { rich_text: rtChunks(t) } });
+const numbered = (t) => ({ object: "block", type: "numbered_list_item", numbered_list_item: { rich_text: rtChunks(t) } });
+
+/** 頁面內文；單頁 children 上限 100 個區塊 */
+export function buildChildren(item) {
+  const kp = parse(item.key_points);
+  const li = parse(item.list_items);
+  const ca = parse(item.cautions);
+  const blocks = [];
+  if (item.is_truncated) blocks.push(para("⚠️ 原文被截斷，可能不完整"));
+  // 舊項目沒有 key_points：把舊摘要每行當重點
+  const points = kp.length ? kp : item.one_liner ? [] : String(item.summary || "").split("\n").filter(Boolean);
+  if (points.length) {
+    blocks.push(heading("重點"));
+    for (const p of points) blocks.push(bullet(p));
+  }
+  if (li.length) { blocks.push(heading("清單／步驟")); for (const x of li) blocks.push(numbered(x)); }
+  if (ca.length) { blocks.push(heading("注意事項")); for (const x of ca) blocks.push(bullet(x)); }
+  return blocks.slice(0, 100);
 }
 
 export async function archiveToNotion(env, item) {
   const props = {
-    標題: { title: rt(itemTitle(item)) },
-    摘要: { rich_text: rt(item.summary) },
+    標題: { title: rtChunks(itemTitle(item)).slice(0, 1) },
+    摘要: { rich_text: rtChunks((item.one_liner || item.summary || "").slice(0, LIMIT)) },
     標籤: { select: { name: item.selected_tag } },
     重要度: { select: { name: item.importance } },
     狀態: { select: { name: "已歸檔" } },
     日期: { date: { start: taipeiDate() } },
+    平台: { select: { name: item.platform || "其他" } },
   };
   if (item.url) props.連結 = { url: item.url };
   const res = await fetch("https://api.notion.com/v1/pages", {
     method: "POST",
     headers: { Authorization: `Bearer ${env.NOTION_TOKEN}`, "Notion-Version": "2026-12-01", "content-type": "application/json" },
-    body: JSON.stringify({ parent: { type: "data_source_id", data_source_id: env.NOTION_DATA_SOURCE_ID }, properties: props }),
+    body: JSON.stringify({ parent: { type: "data_source_id", data_source_id: env.NOTION_DATA_SOURCE_ID }, properties: props, children: buildChildren(item) }),
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
-    // 錯誤訊息只帶狀態碼與截短的回應內容，並遮掉任何疑似 token，避免外洩
     let detail = (await res.text().catch(() => "")).slice(0, 200);
     for (const secret of [env.NOTION_TOKEN].filter(Boolean)) detail = detail.split(secret).join("[redacted]");
     detail = detail.replace(/\b(secret_|ntn_)[A-Za-z0-9_-]+/g, "[redacted]");

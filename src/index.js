@@ -1,6 +1,7 @@
 import { handleUpdate } from "./handler.js";
 import { sendDigest } from "./digest.js";
 import { createTelegram } from "./telegram.js";
+import { purgePendingInputs } from "./db.js";
 
 function safeEqual(a, b) {
   if (!a || !b || a.length !== b.length) return false;
@@ -22,6 +23,11 @@ export default {
     return new Response("ok");
   },
   async scheduled(_event, env, ctx) {
-    ctx.waitUntil(sendDigest(env, createTelegram(env), env.DB));
+    ctx.waitUntil(
+      (async () => {
+        await purgePendingInputs(env.DB, new Date(Date.now() - 7 * 86400000).toISOString()).catch(() => {});
+        await sendDigest(env, createTelegram(env), env.DB);
+      })(),
+    );
   },
 };

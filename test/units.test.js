@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { meta, extractUrl, isSocial } from "../src/fetcher.js";
+import { meta, extractUrl, extractUrls, normalizeUrl, platformOf, isSocial } from "../src/fetcher.js";
 import { summarize, normalize, GeminiError, MODEL, SYS } from "../src/gemini.js";
 import { pickPhoto, clip } from "../src/telegram.js";
 import { buildDigest } from "../src/digest.js";
-import { archiveToNotion, itemTitle } from "../src/notion.js";
+import { archiveToNotion, itemTitle, buildChildren } from "../src/notion.js";
 import worker from "../src/index.js";
 import { makeDb, ENV } from "./helpers.js";
 
@@ -21,23 +21,52 @@ describe("fetcher", () => {
   });
 });
 
+describe("連結處理", () => {
+  it("正規化去追蹤參數", () => {
+    expect(normalizeUrl("https://www.Instagram.com/reel/AbC/?igsh=x&utm_source=y#z")).toBe("https://instagram.com/reel/AbC");
+    expect(normalizeUrl("https://www.facebook.com/share/p/1/?mibextid=a&fbclid=b")).toBe(normalizeUrl("https://facebook.com/share/p/1"));
+    expect(normalizeUrl("https://a.com/x?id=2&utm_x=1&b=1")).toBe("https://a.com/x?b=1&id=2");
+  });
+  it("平台判斷", () => {
+    expect(platformOf("https://www.threads.com/x")).toBe("Threads");
+    expect(platformOf("https://threads.net/x")).toBe("Threads");
+    expect(platformOf("https://www.instagram.com/reel/1")).toBe("IG");
+    expect(platformOf("https://fb.watch/x")).toBe("FB");
+    expect(platformOf("https://m.facebook.com/x")).toBe("FB");
+    expect(platformOf("https://example.com")).toBe("其他");
+  });
+  it("抽出多個不重複網址", () => {
+    expect(extractUrls("a https://a.com b https://b.com https://a.com")).toEqual(["https://a.com", "https://b.com"]);
+  });
+});
+
 describe("gemini", () => {
   it("模型固定且 prompt 含已知缺點規則", () => {
     expect(MODEL).toBe("gemini-3.5-flash-lite");
-    for (const s of ["嚴禁評論貼文", "清單或步驟", "影片內容無法由截圖補足"]) expect(SYS).toContain(s);
+    for (const s of ["不要評論貼文本身", "清單或步驟", "影片內容", "不得補充原文沒有的資訊"]) expect(SYS).toContain(s);
   });
   it("normalize 補足兩個不重複標籤", () => {
-    expect(normalize({ summary: "x", tags: ["其他"], needsScreenshot: false }).tags).toHaveLength(2);
+    expect(normalize({ title: "x", one_liner: "y", tags: ["其他"] }).tags).toHaveLength(2);
   });
   it("503 重試 1 次後成功；連續失敗只呼叫 2 次", async () => {
-    const ok = { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ summary: "s", tags: ["AI 新聞", "其他"], needsScreenshot: false, reason: "" }) }] } }] }) };
+    const ok = { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ title: "s", one_liner: "o", key_points: [], list_items: [], cautions: [], tags: ["AI 新聞", "其他"], is_truncated: false, needsScreenshot: false, reason: "" }) }] } }] }) };
     const f = vi.fn().mockResolvedValueOnce({ ok: false, status: 503 }).mockResolvedValueOnce(ok);
     vi.stubGlobal("fetch", f);
-    expect((await summarize({ GEMINI_API_KEY: "k" }, "t", null, { sleep: async () => {} })).summary).toBe("s");
+    expect((await summarize({ GEMINI_API_KEY: "k" }, "t", null, { sleep: async () => {} })).title).toBe("s");
     const g = vi.fn().mockResolvedValue({ ok: false, status: 429 });
     vi.stubGlobal("fetch", g);
     await expect(summarize({ GEMINI_API_KEY: "k" }, "t", null, { sleep: async () => {} })).rejects.toBeInstanceOf(GeminiError);
     expect(g).toHaveBeenCalledTimes(2);
+  });
+  it("thinking 參數被拒（400）時退回不帶參數", async () => {
+    const good = { title: "t", one_liner: "o", key_points: ["a"], list_items: [], cautions: [], tags: ["其他", "AI 新聞"], is_truncated: false, needsScreenshot: false, reason: "" };
+    const ok = { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(good) }] } }] }) };
+    const f = vi.fn().mockResolvedValueOnce({ ok: false, status: 400 }).mockResolvedValueOnce(ok);
+    vi.stubGlobal("fetch", f);
+    const r = await summarize({ GEMINI_API_KEY: "k" }, "t", null);
+    expect(r.title).toBe("t");
+    expect(JSON.parse(f.mock.calls[0][1].body).generationConfig.thinkingConfig).toEqual({ thinkingLevel: "minimal" });
+    expect(JSON.parse(f.mock.calls[1][1].body).generationConfig.thinkingConfig).toBeUndefined();
   });
   it("402 不重試", async () => {
     const g = vi.fn().mockResolvedValue({ ok: false, status: 402 });
@@ -57,7 +86,7 @@ describe("telegram helpers", () => {
 });
 
 describe("digest", () => {
-  const add = (db, o) => db.raw.prepare("INSERT INTO items (chat_id,message_id,url,title,selected_tag,importance,status,created_at) VALUES (1,?,?,?,?,?,?,?)").run(o.m, o.url ?? null, o.title, o.tag ?? "其他", o.imp ?? null, o.status, o.at ?? new Date().toISOString());
+  const add = (db, o) => db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,title,selected_tag,importance,status,created_at) VALUES (1,?,'k'||?,?,?,?,?,?,?)").run(o.m, o.m, o.url ?? null, o.title, o.tag ?? "其他", o.imp ?? null, o.status, o.at ?? new Date().toISOString());
   it("無項目", async () => {
     expect(await buildDigest(makeDb())).toBe("本週沒有新收藏。");
   });
@@ -79,12 +108,14 @@ describe("notion", () => {
   it("送出對應欄位", async () => {
     const f = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: "p1" }) });
     vi.stubGlobal("fetch", f);
-    const id = await archiveToNotion({ NOTION_TOKEN: "n", NOTION_DATA_SOURCE_ID: "d" }, { title: "T", url: "https://u", summary: "S", selected_tag: "其他", importance: "高" });
+    const id = await archiveToNotion({ NOTION_TOKEN: "n", NOTION_DATA_SOURCE_ID: "d" }, { title: "T", url: "https://u", one_liner: "S", selected_tag: "其他", importance: "高" });
     expect(id).toBe("p1");
     const body = JSON.parse(f.mock.calls[0][1].body);
     expect(body.parent).toEqual({ type: "data_source_id", data_source_id: "d" });
     expect(f.mock.calls[0][1].headers["Notion-Version"]).toBe("2026-12-01");
-    expect(Object.keys(body.properties).sort()).toEqual(["摘要", "日期", "標題", "標籤", "狀態", "連結", "重要度"].sort());
+    expect(Object.keys(body.properties).sort()).toEqual(["平台", "摘要", "日期", "標題", "標籤", "狀態", "連結", "重要度"].sort());
+    expect(body.properties.平台.select.name).toBe("其他");
+    expect(body.properties.摘要.rich_text[0].text.content).toBe("S");
     expect(body.properties.狀態.select.name).toBe("已歸檔");
   });
   it("非 2xx 丟錯", async () => {
@@ -95,6 +126,20 @@ describe("notion", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => "bad token ntn_abc123XYZ and mytoken" }));
     const err = await archiveToNotion({ NOTION_TOKEN: "mytoken" }, { summary: "", selected_tag: "x", importance: "高" }).catch((e) => e);
     expect(err.message).not.toMatch(/mytoken|ntn_abc123XYZ/);
+  });
+  it("內文區塊：重點／清單／注意事項／截斷警示，長文切 2000 字", () => {
+    const item = { is_truncated: 1, key_points: JSON.stringify(["a", "b"]), list_items: JSON.stringify(["x", "y"]), cautions: JSON.stringify(["c"]) };
+    const b = buildChildren(item);
+    expect(b.map((x) => x.type)).toEqual(["paragraph", "heading_2", "bulleted_list_item", "bulleted_list_item", "heading_2", "numbered_list_item", "numbered_list_item", "heading_2", "bulleted_list_item"]);
+    expect(b[0].paragraph.rich_text[0].text.content).toContain("原文被截斷");
+    const long = buildChildren({ key_points: JSON.stringify(["字".repeat(4500)]) });
+    expect(long[1].bulleted_list_item.rich_text).toHaveLength(3);
+    expect(long[1].bulleted_list_item.rich_text.every((t) => t.text.content.length <= 2000)).toBe(true);
+    expect(buildChildren({ list_items: JSON.stringify(Array(150).fill("i")) }).length).toBeLessThanOrEqual(100);
+  });
+  it("舊項目（無新欄位）不出錯、不寫空區塊", () => {
+    expect(buildChildren({ summary: "l1\nl2" }).map((x) => x.type)).toEqual(["heading_2", "bulleted_list_item", "bulleted_list_item"]);
+    expect(buildChildren({})).toEqual([]);
   });
   it("標題備援", () => {
     expect(itemTitle({ raw_text: "\n第一行\n二" })).toBe("第一行");

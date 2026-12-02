@@ -7,10 +7,17 @@
 ## 流程與行為
 
 - `POST /telegram`：驗證 `X-Telegram-Bot-Api-Secret-Token`，只處理 `ALLOWED_TELEGRAM_USER_ID`，其他人靜默忽略。
-- 傳網址、純文字或截圖皆可。IG／FB／Threads 以 iPhone Safari UA 抓取。
-- 內容被截斷（FB 約 190 字以「...」結尾）或重點在圖／留言時，Bot 請你補一張截圖；你**下一則傳的照片**會綁到最近一筆在等截圖的項目（取 ≤1280px 版本），連同文字重算摘要。IG Reel 屬影片內容，不會要求截圖。
-- 標籤按鈕（兩個候選＋「其他標籤…」展開五類）與重要度（高／中／低）**都選好**才寫入 Notion，狀態設為「已歸檔」。沒回應就維持「待確認」。
-- Gemini 503／429／逾時最多重試 1 次；失敗時存成「未摘要」並用白話回覆。Notion 寫入失敗時保留「待確認」並回報，不會自動重試（再按一次按鈕即重試）。
+- **連結 → 自動收藏**：一則訊息最多 3 個連結，各一筆；連結旁的文字會一併給 Gemini 當參考。同一連結（去掉 utm_*、fbclid、igsh、xmt、slof、mibextid、evlk、lqvp 等追蹤參數後相同）已收藏過，只回覆目前狀態，不重複處理。
+- **Gemini**（`gemini-3.5-flash-lite`，thinking 設 `minimal`）每筆收藏一次請求，產生 title／one_liner／key_points／list_items／cautions／兩個候選標籤／is_truncated／needsScreenshot。平台由程式依網址判斷。Telegram 只顯示標題、一句話與前 3 個重點，完整內容歸檔後在 Notion 看。
+- **沒有連結的純文字**：只回固定提示，不呼叫 Gemini。
+- **補內容**（只限「待確認」項目）：
+  - `/save 內容` 或單獨傳照片 → 選單：最多 5 則待補項目、「存成新收藏」、「取消」。
+  - 回覆（reply）Bot 的收藏訊息並貼文字或照片 → 直接綁定，不出選單。
+  - 補完用「原始內容＋補充」重算，發新訊息並讓舊按鈕失效。照片取 ≤1280px 版本。
+  - 待指派內容存在 D1 `pending_inputs`，沒按按鈕就靜置；每週彙整的 cron 順便清掉超過 7 天的紀錄。
+- 指令：`/start`、`/help`、`/pending`（待確認前 10 筆）、`/save 內容`。
+- 標籤按鈕（兩個候選＋「其他標籤…」展開五類）與重要度（高／中／低）**都選好**才寫入 Notion（欄位＋頁面內文），狀態設為「已歸檔」。沒回應就維持「待確認」。
+- Gemini 503／429／逾時最多重試 1 次；失敗時存成「未摘要」並用白話回覆（重傳同連結會重新處理）。Notion 寫入失敗時保留「待確認」並回報，不自動重試。
 - 排程：`0 1 * * SUN`（UTC）＝台灣週日 09:00。內容：待確認筆數＋近 7 天已歸檔項目（高→中→低）。
 
 ## Notion 資料庫欄位（請自行建立，名稱需完全一致）
@@ -24,6 +31,9 @@
 | 重要度 | select | 選項：`高`、`中`、`低` |
 | 狀態 | select | 至少要有 `已歸檔`（Bot 目前只寫入這個值） |
 | 日期 | date | 歸檔當天（台灣時區） |
+| 平台 | select | 選項：`Threads`、`IG`、`FB`、`其他`（程式依網址判斷） |
+
+頁面內文依序為：（若被截斷）⚠️ 警示、「重點」項目符號、「清單／步驟」編號清單、「注意事項」項目符號。
 
 建立 Notion integration，並在資料庫右上角「⋯ → Connections」把 integration 加進去。寫入使用 Notion-Version `2026-12-01`。
 
@@ -68,7 +78,7 @@ unset TG_SECRET TG_TOKEN
 ```sh
 npm test                                              # Vitest（mock fetch／Gemini／Telegram／Notion／D1）
 printf 'TELEGRAM_WEBHOOK_SECRET=local\nALLOWED_TELEGRAM_USER_ID=<你的ID>\n' > .dev.vars   # 已在 .gitignore
-npx wrangler d1 migrations apply collection-bot --local
+npx wrangler d1 migrations apply collection-bot --local   # 0001、0002
 npx wrangler dev --test-scheduled                     # 另可 curl "localhost:8787/__scheduled?cron=0+1+*+*+SUN" 測彙整
 ```
 
