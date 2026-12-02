@@ -22,9 +22,42 @@ export function meta(html, prop) {
   return null;
 }
 
+const URL_RE = /https?:\/\/[^\s<>"'，。）)]+/gi;
+
+export function extractUrls(text) {
+  return [...new Set(String(text || "").match(URL_RE) || [])];
+}
+
 export function extractUrl(text) {
-  const m = /https?:\/\/[^\s<>"'，。）)]+/i.exec(text || "");
-  return m ? m[0] : null;
+  return extractUrls(text)[0] ?? null;
+}
+
+const TRACKING = /^(utm_.*|fbclid|igsh|igshid|xmt|slof|mibextid|evlk|lqvp|gclid|ref|ref_src)$/i;
+
+/** 去追蹤參數、小寫主機、去 www／hash／結尾斜線，用於去重 */
+export function normalizeUrl(url) {
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    for (const k of [...u.searchParams.keys()]) if (TRACKING.test(k)) u.searchParams.delete(k);
+    u.searchParams.sort();
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    const path = u.pathname.replace(/\/+$/, "") || "";
+    const q = u.searchParams.toString();
+    return `${u.protocol}//${host}${path}${q ? "?" + q : ""}`;
+  } catch {
+    return url;
+  }
+}
+
+export function platformOf(url) {
+  let h = "";
+  try { h = new URL(url).hostname.toLowerCase(); } catch { return "其他"; }
+  const is = (d) => h === d || h.endsWith("." + d);
+  if (is("threads.com") || is("threads.net")) return "Threads";
+  if (is("instagram.com")) return "IG";
+  if (is("facebook.com") || is("fb.com") || is("fb.watch")) return "FB";
+  return "其他";
 }
 
 export function isSocial(url) {
