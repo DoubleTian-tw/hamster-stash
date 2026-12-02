@@ -2,6 +2,7 @@ import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
 import { summarize, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip, COMMAND_LINE } from "./telegram.js";
 import { archiveToNotion, itemTitle } from "./notion.js";
+import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
 
 const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, fetchPage, archive: archiveToNotion });
@@ -14,11 +15,14 @@ const HELP = `使用說明
 • /pending：查看待確認的收藏
 • /save 內容：補內容給待補的收藏，或存成新收藏
 • /remove：移除待確認或未摘要的項目（已歸檔的請到 Notion 刪除）
+• /weekly：手動查看每週彙整
 • /help：顯示這份說明`;
 const START = `把 IG／Threads／FB 貼文丟給我，我幫你整理收藏到 Notion：
 ① 在 IG／Threads／FB 按「分享」，選我
 ② 看摘要，點標籤與重要度確認
-③ 內容不完整時，貼上原文或傳截圖補全`;
+③ 內容不完整時，貼上原文或傳截圖補全
+
+/weekly：手動查看每週彙整`;
 const START_KB = { inline_keyboard: [[{ text: "看全部指令", callback_data: "help" }]] };
 const CLEAR = { inline_keyboard: [] };
 const NO_SUPPLEMENT_DONE = "這筆已經歸檔了，不能再補內容。";
@@ -161,6 +165,7 @@ async function handleMessage(msg, env, d) {
       if (!rows.length) return void (await d.tg.sendMessage(chat, "目前沒有待確認的項目。"));
       return void (await d.tg.sendMessage(chat, await listBody("待確認的項目：", rows, true)));
     }
+    if (name === "weekly") return pushDigest(env, d.tg, env.DB, chat); // 與週日 cron 同一個彙整函式，只推訊息
     if (name === "remove") {
       const rows = await db.listRemovable(env.DB, 10);
       if (!rows.length) return void (await d.tg.sendMessage(chat, "目前沒有待確認的項目。"));

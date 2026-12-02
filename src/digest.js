@@ -18,7 +18,13 @@ export async function buildDigest(db, now = new Date()) {
   return clip(lines.join("\n"), 4096 - 60) + `\n\n${COMMAND_LINE}`;
 }
 
+/** 只推送彙整訊息（週日 cron 與 /weekly 共用，無副作用） */
+export async function pushDigest(env, tg, db, chatId = Number(env.ALLOWED_TELEGRAM_USER_ID)) {
+  await tg.sendMessage(chatId, await buildDigest(db));
+}
+
+/** 週日 cron：推送彙整後順便更新指令選單（冪等；失敗不影響彙整） */
 export async function sendDigest(env, tg, db) {
-  await tg.sendMessage(Number(env.ALLOWED_TELEGRAM_USER_ID), await buildDigest(db));
-  await tg.setMyCommands().catch(() => {}); // 冪等；失敗不影響彙整
+  await pushDigest(env, tg, db);
+  await tg.setMyCommands().catch(() => {});
 }
