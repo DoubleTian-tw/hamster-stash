@@ -1,3 +1,5 @@
+import { MENU_COMMANDS } from "./commands.js";
+
 export const TG_LIMIT = 4096;
 
 export function clip(s, n = TG_LIMIT) {
@@ -17,7 +19,7 @@ export function createTelegram(env) {
   return {
     sendMessage: (chat_id, text, extra = {}) => call("sendMessage", { chat_id, text: clip(text), link_preview_options: { is_disabled: true }, ...extra }),
     editText: (chat_id, message_id, text) => call("editMessageText", { chat_id, message_id, text: clip(text), link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: [] } }),
-    setMyCommands: () => call("setMyCommands", { commands: COMMANDS, scope: { type: "default" } }),
+    setMyCommands: () => call("setMyCommands", { commands: MENU_COMMANDS, scope: { type: "default" } }),
     editReplyMarkup: (chat_id, message_id, reply_markup) => call("editMessageReplyMarkup", { chat_id, message_id, reply_markup }),
     answerCallback: (id, text) => call("answerCallbackQuery", { callback_query_id: id, text }),
     async downloadPhoto(file_id) {
@@ -39,13 +41,7 @@ export function pickPhoto(photos) {
   return (ok.length ? ok[ok.length - 1] : sorted[0]).file_id;
 }
 
-export const COMMANDS = [
-  { command: "pending", description: "查看待確認的收藏" },
-  { command: "save", description: "補內容或存純文字" },
-  { command: "remove", description: "移除待確認的項目" },
-  { command: "help", description: "使用說明" },
-];
-export const COMMAND_LINE = "指令：/pending /save /remove /help";
+export { COMMAND_LINE } from "./commands.js";
 
 export const IMPORTANCE = ["高", "中", "低"];
 

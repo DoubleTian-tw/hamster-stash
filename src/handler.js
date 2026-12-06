@@ -1,6 +1,7 @@
 import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
 import { summarize, friendlyGeminiError, TAGS } from "./gemini.js";
-import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip, COMMAND_LINE } from "./telegram.js";
+import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip } from "./telegram.js";
+import { COMMAND_LINE, HELP_LINES } from "./commands.js";
 import { archiveToNotion, itemTitle } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
@@ -8,21 +9,17 @@ import * as db from "./db.js";
 const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, fetchPage, archive: archiveToNotion });
 
 const MAX_LINKS = 3;
-const HINT = `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${COMMAND_LINE}`;
-const HELP = `使用說明
+export const HINT = `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${COMMAND_LINE}`;
+export const HELP = `使用說明
 • 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，點標籤與重要度後歸檔到 Notion
 • 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖
-• /pending：查看待確認的收藏，可直接點選收藏或重新摘要
-• /save 內容：補內容給待補的收藏，或存成新收藏
-• /remove：移除待確認或未摘要的項目（已歸檔的請到 Notion 刪除）
-• /weekly：手動查看每週彙整
-• /help：顯示這份說明`;
-const START = `把 IG／Threads／FB 貼文丟給我，我幫你整理收藏到 Notion：
+${HELP_LINES}`;
+export const START = `把 IG／Threads／FB 貼文丟給我，我幫你整理收藏到 Notion：
 ① 在 IG／Threads／FB 按「分享」，選我
 ② 看摘要，點標籤與重要度確認
 ③ 內容不完整時，貼上原文或傳截圖補全
 
-/weekly：手動查看每週彙整`;
+${COMMAND_LINE}`;
 const START_KB = { inline_keyboard: [[{ text: "看全部指令", callback_data: "help" }]] };
 const CLEAR = { inline_keyboard: [] };
 const MOVED = "已移到下方（請用最新的那張卡）";

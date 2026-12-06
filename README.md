@@ -15,7 +15,7 @@
   - 回覆（reply）Bot 的收藏訊息並貼文字或照片 → 直接綁定，不出選單。
   - 補完用「原始內容＋補充」重算，發新訊息並讓舊按鈕失效。照片取 ≤1280px 版本。
   - 待指派內容存在 D1 `pending_inputs`，沒按按鈕就靜置；每週彙整的 cron 順便清掉超過 7 天的紀錄。
-- 指令：`/start`（三步驟導覽＋「看全部指令」按鈕，並呼叫 `setMyCommands` 更新指令選單）、`/help`、`/pending`（待確認前 10 筆）、`/save 內容`、`/remove`（待確認／未摘要前 10 筆）、`/weekly`（手動推送每週彙整，與週日 cron 同一函式，只推訊息、無副作用，未列入指令選單）。
+- 指令：`/start`（三步驟導覽＋「看全部指令」按鈕，並呼叫 `setMyCommands` 更新指令選單；每次部署後傳一次 `/start` 即可更新選單）、`/help`、`/pending`（待確認前 10 筆）、`/save 內容`、`/remove`（待確認／未摘要前 10 筆）、`/weekly`（手動推送每週彙整，與週日 cron 同一函式，只推訊息、無副作用，已列入指令選單）。
 - **不收藏**：確認訊息與「未摘要」回覆都有「🗑 不收藏」按鈕，按下後再確認一次，狀態改為「已取消」、不寫 Notion。已歸檔的項目 Bot 不提供移除，會提示到 Notion 刪除。已取消的連結之後再傳可重新收藏。
 - 所有訊息都附原始連結（D1 `original_url`，未去追蹤參數），歸檔完成訊息有「在 Notion 開啟」「原始貼文」兩顆按鈕；Bot 訊息一律關閉連結預覽。
 - Bot 簡介（`setMyDescription`）程式不會設定，請自行在 `@BotFather` 貼上。
@@ -95,3 +95,6 @@ GEMINI_API_KEY=... node scripts/regression.mjs --image-dir <放 8.jpg…14.jpg �
 ## 已知限制
 
 FB 內文約 190 字被截斷；Threads 只有首則；IG Reel 只有貼文文字。v1 不做提醒、30 天淡出，也沒有「未摘要」項目的重新摘要指令。舊的 `/probe`、`/summarize`、`/models` 端點已移除。
+
+
+指令清單的唯一來源是 `src/commands.js` 的 `COMMANDS`；新增指令只改這裡，`test/commands.test.js` 會檢查選單、/help、/start、純文字提示與每週彙整一致。

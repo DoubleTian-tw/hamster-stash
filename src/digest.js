@@ -1,5 +1,6 @@
 import { STATUS, countByStatus, archivedSince } from "./db.js";
-import { clip, COMMAND_LINE } from "./telegram.js";
+import { clip } from "./telegram.js";
+import { COMMAND_LINE } from "./commands.js";
 import { itemTitle } from "./notion.js";
 
 const ORDER = { 高: 0, 中: 1, 低: 2 };

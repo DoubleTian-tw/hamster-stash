@@ -52,12 +52,12 @@ describe("/weekly", () => {
     await handleUpdate({ message: { message_id: 1, from: { id: 7 }, chat: { id: 7 }, text: "/weekly" } }, ENV(db), d);
     expect(d.sent).toHaveLength(0);
   });
-  it("/help 與 /start 提到 /weekly；指令選單維持四個", async () => {
+  it("/help 與 /start 提到 /weekly；指令選單五個", async () => {
     const db = makeDb(), d = makeDeps();
     await handleUpdate(msg("/help"), ENV(db), d); await handleUpdate(msg("/start"), ENV(db), d);
     expect(d.sent[0].text).toContain("/weekly");
     expect(d.sent[1].text).toContain("/weekly");
-    const { COMMANDS } = await import("../src/telegram.js");
-    expect(COMMANDS).toHaveLength(4);
+    const { COMMANDS } = await import("../src/commands.js");
+    expect(COMMANDS).toHaveLength(5);
   });
 });
