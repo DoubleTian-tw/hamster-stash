@@ -218,17 +218,63 @@ describe("Notion 狀態同步", () => {
     return calls;
   };
   const NE = (db) => ({ ...ENV(db), NOTION_TOKEN: "ntn_x", NOTION_DATA_SOURCE_ID: "ds" });
-  it("三種情況＋分頁", async () => {
+  it("雙向同步＋分頁；Notion 查不到的不改狀態", async () => {
     const db = makeDb();
     const read = add(db, { page: "aaaa-1" }), unread = add(db, { page: "bbbb-2", status: "閱讀完畢" }), gone = add(db, { page: "cccc-3" }), same = add(db, { page: "dddd-4" });
     const calls = stubNotion([[page("aaaa1", "閱讀完畢")], [page("bbbb-2", "已歸檔"), page("dddd4", "已歸檔")]]);
     const r = await syncFromNotion(NE(db), db);
     expect(calls).toHaveLength(2); // 分頁讀完
-    expect(r).toEqual({ read: 1, unread: 1, cancelled: 1 });
+    expect(r).toMatchObject({ read: 1, unread: 1, restored: 0, notFound: 1, aborted: null });
     expect(row(db, read).status).toBe("閱讀完畢"); expect(row(db, read).read_at).toBeTruthy();
     expect(row(db, unread).status).toBe("已歸檔"); expect(row(db, unread).read_at).toBeNull();
-    expect(row(db, gone).status).toBe("已取消");
+    expect(row(db, gone).status).toBe("已歸檔"); // 查不到：不改
     expect(row(db, same).status).toBe("已歸檔");
+  });
+  it("id 格式差異：D1 無連字號／大寫，Notion 有連字號", async () => {
+    const db = makeDb();
+    const a = add(db, { page: "ABCDEF12-3456-7890-ABCD-EF1234567890" }), b = add(db, { page: "1234567890abcdef1234567890abcdef" });
+    stubNotion([[page("abcdef12345678 90abcdef1234567890".replace(" ", ""), "閱讀完畢"), page("12345678-90ab-cdef-1234-567890abcdef", "閱讀完畢")]]);
+    const r = await syncFromNotion(NE(db), db);
+    expect(r.matched).toBe(2);
+    expect(row(db, a).status).toBe("閱讀完畢"); expect(row(db, b).status).toBe("閱讀完畢");
+  });
+  it("狀態 undefined／非 select／空值：略過該頁，不改", async () => {
+    const db = makeDb();
+    const a = add(db, { page: "aaaa-1" }), b = add(db, { page: "bbbb-2" }), c = add(db, { page: "cccc-3" }), e = add(db, { page: "dddd-4" });
+    stubNotion([[{ id: "aaaa1", properties: {} }, { id: "bbbb2", properties: { 狀態: { select: null } } }, { id: "cccc3", properties: { 狀態: { select: { name: "其他" } } } }, page("dddd4", "閱讀完畢")]]);
+    const r = await syncFromNotion(NE(db), db);
+    expect(r.aborted).toBe("low_match"); // 4 筆只對上 1 筆，整批放棄
+    for (const id of [a, b, c, e]) expect(row(db, id).status).toBe("已歸檔");
+  });
+  it("status 型別的屬性也能讀", async () => {
+    const db = makeDb(); const a = add(db, { page: "aaaa-1" });
+    stubNotion([[{ id: "aaaa1", properties: { 狀態: { status: { name: "閱讀完畢" } } } }]]);
+    await syncFromNotion(NE(db), db);
+    expect(row(db, a).status).toBe("閱讀完畢");
+  });
+  it("0 筆：整批放棄，不改任何狀態", async () => {
+    const db = makeDb(); const a = add(db, { page: "aaaa-1" }), b = add(db, { page: "bbbb-2", status: "閱讀完畢" });
+    stubNotion([[]]);
+    expect((await syncFromNotion(NE(db), db)).aborted).toBe("empty");
+    expect(row(db, a).status).toBe("已歸檔"); expect(row(db, b).status).toBe("閱讀完畢");
+  });
+  it("比例過低（對上不到一半）：整批放棄", async () => {
+    const db = makeDb(); const ids = [1, 2, 3, 4].map((i) => add(db, { page: `p${i}p-${i}` }));
+    stubNotion([[page("p1p1", "閱讀完畢"), page("zzzz9", "閱讀完畢")]]); // 4 筆只對上 1
+    expect((await syncFromNotion(NE(db), db)).aborted).toBe("low_match");
+    for (const id of ids) expect(row(db, id).status).toBe("已歸檔");
+  });
+  it("已取消：沒 page id 的 /remove 項目不會被動；有 page id 且 Notion 明確回傳才還原", async () => {
+    const db = makeDb();
+    const removed = add(db, { status: "已取消", page: null }), mis = add(db, { status: "已取消", page: "aaaa-1" }), mis2 = add(db, { status: "已取消", page: "bbbb-2" }), gone = add(db, { status: "已取消", page: "cccc-3" });
+    db.raw.prepare("UPDATE items SET notion_page_id=NULL WHERE id=?").run(removed);
+    stubNotion([[page("aaaa1", "已歸檔"), page("bbbb2", "閱讀完畢"), page("unrelated", "已歸檔")]]);
+    const r = await syncFromNotion(NE(db), db);
+    expect(r.restored).toBe(2);
+    expect(row(db, mis).status).toBe("已歸檔"); expect(row(db, mis).read_at).toBeNull();
+    expect(row(db, mis2).status).toBe("閱讀完畢"); expect(row(db, mis2).read_at).toBeTruthy();
+    expect(row(db, gone).status).toBe("已取消");
+    expect(row(db, removed).status).toBe("已取消");
   });
   it("同步失敗：不改資料；/read 與推播照 D1 繼續", async () => {
     const { db, d } = setup();

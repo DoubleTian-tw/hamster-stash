@@ -86,23 +86,33 @@ export async function markRead(env, pageId) {
   if (!res.ok) await notionFail(env, res);
 }
 
+/** 讀頁面「狀態」：select 或 status 型別都接受；讀不到回 undefined */
+export function readStateName(page) {
+  const p = page?.properties?.["狀態"];
+  const name = p?.select?.name ?? p?.status?.name;
+  return typeof name === "string" && name ? name : undefined;
+}
+
 /**
- * Notion → D1 單向同步「狀態」。查詢狀態為已歸檔或閱讀完畢的頁面（分頁讀完），
- * 再依 notion_page_id 對照 D1。任何一頁失敗就整個拋錯，不會因讀不完整而誤判成「已刪除」。
+ * Notion → D1 單向同步「狀態」。不帶 filter、分頁讀完整個資料來源（個人用量很小），
+ * 讀完才對照 D1，並由 applyNotionStates 的護欄決定是否套用。
+ * 任何一頁失敗就整個拋錯。診斷日誌只記數量與布林。
  */
 export async function syncFromNotion(env, db) {
   if (!env.NOTION_TOKEN || !env.NOTION_DATA_SOURCE_ID) throw Object.assign(new Error("notion not configured"), { status: 0 });
   const states = new Map();
-  let cursor;
+  let cursor, pages = 0, withState = 0;
   do {
-    const body = { page_size: 100, filter: { or: [{ property: "狀態", select: { equals: "已歸檔" } }, { property: "狀態", select: { equals: STATUS_READ } }] } };
+    const body = { page_size: 100 };
     if (cursor) body.start_cursor = cursor;
     const res = await notionFetch(env, `https://api.notion.com/v1/data_sources/${env.NOTION_DATA_SOURCE_ID}/query`, "POST", body);
     if (!res.ok) await notionFail(env, res);
     const j = await res.json();
     if (!Array.isArray(j.results)) throw Object.assign(new Error("notion bad response"), { status: res.status });
-    for (const p of j.results) states.set(String(p.id).replace(/-/g, ""), p.properties?.狀態?.select?.name);
+    for (const p of j.results) { const n = readStateName(p); pages++; if (n) withState++; states.set(p.id, n); }
     cursor = j.has_more ? j.next_cursor : null;
   } while (cursor);
-  return applyNotionStates(db, states);
+  const r = await applyNotionStates(db, states);
+  console.log(JSON.stringify({ ev: "sync", pages, withState, ...r }));
+  return r;
 }

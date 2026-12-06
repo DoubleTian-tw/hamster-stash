@@ -84,18 +84,33 @@ export async function countUnreadByImportance(db) {
 export const latestPushed = (db) =>
   db.prepare("SELECT * FROM items WHERE push_message_id IS NOT NULL ORDER BY last_pushed_at DESC, id DESC LIMIT 1").first();
 
+const normId = (v) => String(v ?? "").replace(/-/g, "").toLowerCase();
+
 /**
- * Notion → D1 狀態同步。notionStates：Map(頁面 id（無連字號）→ "已歸檔" | "閱讀完畢")。
- * 只動 D1 狀態為已歸檔／閱讀完畢且有 notion_page_id 的項目，回傳各類變更筆數。
+ * Notion → D1 狀態同步（只動狀態，且只依 Notion 明確回傳的頁面）。
+ * notionStates：Map(頁面 id → 狀態名稱；讀不到狀態者為 undefined/非字串)。id 比對一律去連字號＋小寫。
+ * - 只處理 Notion 明確回傳、狀態為 已歸檔／閱讀完畢 且與 D1 不同的項目
+ *   （D1 已取消但有 page id 者，Notion 明確回傳時視為先前誤判而還原；使用者 /remove 的項目沒有 page id，不會被對上）
+ * - D1 有、Notion 查不到：不改，只回報筆數
+ * - 護欄：沒有任何可用狀態，或 D1 現有（已歸檔／閱讀完畢）項目對得上的不到一半 → 整批放棄
  */
 export async function applyNotionStates(db, notionStates, now = new Date().toISOString()) {
-  const rows = (await db.prepare("SELECT id, status, notion_page_id FROM items WHERE status IN (?,?) AND notion_page_id IS NOT NULL").bind(STATUS.DONE, STATUS.READ).all()).results;
-  const out = { read: 0, unread: 0, cancelled: 0 };
+  const valid = new Map();
+  for (const [id, name] of notionStates) if (name === STATUS.DONE || name === STATUS.READ) valid.set(normId(id), name);
+  const rows = (await db.prepare("SELECT id, status, notion_page_id FROM items WHERE status IN (?,?,?) AND notion_page_id IS NOT NULL").bind(STATUS.DONE, STATUS.READ, STATUS.CANCELLED).all()).results;
+  const active = rows.filter((r) => r.status !== STATUS.CANCELLED);
+  const matchedActive = active.filter((r) => valid.has(normId(r.notion_page_id))).length;
+  const out = { read: 0, unread: 0, restored: 0, notFound: active.length - matchedActive, active: active.length, matched: matchedActive, notionValid: valid.size, aborted: null };
+  if (!valid.size) return { ...out, aborted: "empty" };
+  if (active.length && matchedActive * 2 < active.length) return { ...out, aborted: "low_match" };
   for (const r of rows) {
-    const ns = notionStates.get(String(r.notion_page_id).replace(/-/g, ""));
-    if (!ns) { await update(db, r.id, { status: STATUS.CANCELLED, push_message_id: null }); out.cancelled++; }
-    else if (ns === STATUS.READ && r.status === STATUS.DONE) { await update(db, r.id, { status: STATUS.READ, read_at: now }); out.read++; }
-    else if (ns === STATUS.DONE && r.status === STATUS.READ) { await update(db, r.id, { status: STATUS.DONE, read_at: null }); out.unread++; }
+    const ns = valid.get(normId(r.notion_page_id));
+    if (!ns || ns === r.status) continue;
+    if (ns === STATUS.READ) await update(db, r.id, { status: STATUS.READ, read_at: now });
+    else await update(db, r.id, { status: STATUS.DONE, read_at: null });
+    if (r.status === STATUS.CANCELLED) out.restored++;
+    else if (ns === STATUS.READ) out.read++;
+    else out.unread++;
   }
   return out;
 }
