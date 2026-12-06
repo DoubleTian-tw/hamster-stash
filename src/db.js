@@ -55,3 +55,9 @@ export const listRemovable = async (db, limit = 10) =>
 /** 已取消的連結重新收藏：重置狀態 */
 export const resetItem = (db, id, original_url) =>
   update(db, id, { status: STATUS.UNSUMMARIZED, selected_tag: null, importance: null, bot_message_id: null, awaiting_screenshot: 0, is_truncated: 0, notion_page_id: null, notion_url: null, original_url });
+
+/** /pending 用：待確認＋未摘要，新→舊 */
+export const listOpen = async (db, limit = 5) =>
+  (await db.prepare("SELECT * FROM items WHERE status IN (?,?) ORDER BY created_at DESC, id DESC LIMIT ?").bind(STATUS.PENDING, STATUS.UNSUMMARIZED, limit).all()).results;
+export const countOpen = async (db) =>
+  (await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status IN (?,?)").bind(STATUS.PENDING, STATUS.UNSUMMARIZED).first()).n;

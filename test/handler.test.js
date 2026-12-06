@@ -106,12 +106,14 @@ describe("純文字與指令", () => {
     expect(d.sent[0].text).toContain("分享");
     expect(d.sent[1].text).toContain("/pending");
   });
-  it("/pending 列待確認（最多 10 筆）", async () => {
+  it("/pending 列待確認（最多 5 筆，其餘註明還有 N 筆）", async () => {
     const db = makeDb(), d = makeDeps();
-    for (let i = 0; i < 12; i++) await send(db, d, msg(`https://a.com/${i}`));
+    for (let i = 0; i < 7; i++) await send(db, d, msg(`https://a.com/${i}`));
     d.sent.length = 0;
     await send(db, d, msg("/pending"));
-    expect(d.sent[0].text.split("\n").filter((l) => /^\d+\./.test(l))).toHaveLength(10);
+    expect(d.sent[0].text.split("\n").filter((l) => /^\d+\./.test(l))).toHaveLength(5);
+    expect(d.sent[0].text).toContain("還有 2 筆，處理後再查看");
+    expect(d.sent[0].extra.reply_markup.inline_keyboard).toHaveLength(5);
     const e = makeDeps();
     await send(makeDb(), e, msg("/pending"));
     expect(e.sent[0].text).toContain("沒有待確認");
@@ -137,7 +139,7 @@ describe("/save 與補內容", () => {
   it("選項目→補內容重算、舊按鈕失效、待指派被清掉", async () => {
     const { db, d, sum } = await setup();
     await send(db, d, msg("/save 原文很長"));
-    const edit = vi.fn(async () => ({})); d.tg.editReplyMarkup = edit;
+    const edit = vi.fn(async () => ({})); d.tg.editText = edit;
     await send(db, d, cb("s:1:1", 200));
     expect(sum).toHaveBeenCalledTimes(2);
     expect(sum.mock.calls[1][1]).toContain("原文很長");
