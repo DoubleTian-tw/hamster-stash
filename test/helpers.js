@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 /** 以 node:sqlite 模擬 D1 的 prepare/bind/run/first/all */
 export function makeDb() {
   const sqlite = new DatabaseSync(":memory:");
-  for (const f of ["0001_init.sql", "0002_v2.sql", "0003_cancel_links.sql"]) sqlite.exec(readFileSync(new URL("../migrations/" + f, import.meta.url), "utf8"));
+  for (const f of ["0001_init.sql", "0002_v2.sql", "0003_cancel_links.sql", "0004_reading.sql"]) sqlite.exec(readFileSync(new URL("../migrations/" + f, import.meta.url), "utf8"));
   return {
     prepare(sql) {
       let args = [];
@@ -38,6 +38,7 @@ export function makeDeps(over = {}) {
     },
     fetchPage: async () => ({ ok: true, title: "標題", description: "內文", finalUrl: "x" }),
     summarize: async () => R(),
+    markRead: async () => ({}),
     archive: async () => ({ id: "11111111-2222", url: "https://www.notion.so/page-abc" }),
     ...over,
   };

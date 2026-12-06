@@ -90,3 +90,19 @@ export function pendingMenu(pid, items) {
   rows.push([{ text: "存成新收藏", callback_data: `sn:${pid}` }, { text: "取消", callback_data: `sc:${pid}` }]);
   return { inline_keyboard: rows };
 }
+
+/** 導讀卡（每日推播與 /read 共用）：全部重點、清單、注意事項都來自 D1。超過 4096 字截斷並指向 Notion。 */
+export function formatReading(item) {
+  const kp = parseArr(item.key_points), li = parseArr(item.list_items), ca = parseArr(item.cautions);
+  const lines = [`📖 ${item.title || "未命名收藏"}`, `${item.selected_tag || "其他"}｜${item.importance || "—"}｜${item.platform || "其他"}`];
+  if (item.is_truncated) lines.push("", "⚠️ 原文被截斷，可能不完整");
+  if (item.one_liner || item.summary) lines.push("", item.one_liner || item.summary);
+  if (kp.length) lines.push("", "重點", ...kp.map((p) => `• ${p}`));
+  if (li.length) lines.push("", "清單／步驟", ...li.map((x, i) => `${i + 1}. ${x}`));
+  if (ca.length) lines.push("", "注意事項", ...ca.map((x) => `• ${x}`));
+  const link = linkOf(item) ? `\n\n🔗 ${linkOf(item)}` : "";
+  const body = lines.join("\n");
+  if (body.length + link.length <= TG_LIMIT) return body + link;
+  const note = "\n\n（內容過長已截斷，完整內容請在 Notion 看）";
+  return clip(body, TG_LIMIT - note.length - link.length) + note + link;
+}

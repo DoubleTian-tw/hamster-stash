@@ -1,4 +1,4 @@
-export const STATUS = { PENDING: "待確認", DONE: "已歸檔", UNSUMMARIZED: "未摘要", CANCELLED: "已取消" };
+export const STATUS = { PENDING: "待確認", DONE: "已歸檔", UNSUMMARIZED: "未摘要", CANCELLED: "已取消", READ: "閱讀完畢" };
 const J = (v) => JSON.stringify(v ?? []);
 
 export async function createItem(db, { chat_id, message_id, idx = 0, url, original_url, url_norm, platform, raw_text }) {
@@ -46,7 +46,7 @@ export const countByStatus = async (db, status) =>
   (await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status=?").bind(status).first()).n;
 
 export const archivedSince = async (db, sinceIso) =>
-  (await db.prepare("SELECT * FROM items WHERE status=? AND created_at>=? ORDER BY created_at").bind(STATUS.DONE, sinceIso).all()).results;
+  (await db.prepare("SELECT * FROM items WHERE status IN (?,?) AND created_at>=? ORDER BY created_at").bind(STATUS.DONE, STATUS.READ, sinceIso).all()).results;
 
 /** 待確認＋未摘要（/remove 用），新→舊 */
 export const listRemovable = async (db, limit = 10) =>
@@ -61,3 +61,41 @@ export const listOpen = async (db, limit = 5) =>
   (await db.prepare("SELECT * FROM items WHERE status IN (?,?) ORDER BY created_at DESC, id DESC LIMIT ?").bind(STATUS.PENDING, STATUS.UNSUMMARIZED, limit).all()).results;
 export const countOpen = async (db) =>
   (await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status IN (?,?)").bind(STATUS.PENDING, STATUS.UNSUMMARIZED).first()).n;
+
+// ---- 閱讀（待閱讀＝已歸檔） ----
+const IMP_RANK = "CASE importance WHEN '高' THEN 0 WHEN '中' THEN 1 WHEN '低' THEN 2 ELSE 3 END";
+
+/** 下一則要讀的：重要度 高→中→低，同級最久沒推過（沒推過最優先），再依收藏時間最早 */
+export const nextToRead = (db, excludeId = null) =>
+  db.prepare(`SELECT * FROM items WHERE status=? AND id<>? ORDER BY ${IMP_RANK}, COALESCE(last_pushed_at,''), created_at, id LIMIT 1`).bind(STATUS.DONE, excludeId ?? -1).first();
+
+export const listUnreadByImportance = async (db, level, limit = 5) =>
+  (await db.prepare("SELECT * FROM items WHERE status=? AND importance=? ORDER BY created_at, id LIMIT ?").bind(STATUS.DONE, level, limit).all()).results;
+
+/** { 高: n, 中: n, 低: n }（只算三級） */
+export async function countUnreadByImportance(db) {
+  const rows = (await db.prepare("SELECT importance, COUNT(*) AS n FROM items WHERE status=? GROUP BY importance").bind(STATUS.DONE).all()).results;
+  const out = { 高: 0, 中: 0, 低: 0 };
+  for (const r of rows) if (r.importance in out) out[r.importance] = r.n;
+  return out;
+}
+
+/** 最新一張推播卡所屬的項目（push_message_id 非空者中，last_pushed_at 最大） */
+export const latestPushed = (db) =>
+  db.prepare("SELECT * FROM items WHERE push_message_id IS NOT NULL ORDER BY last_pushed_at DESC, id DESC LIMIT 1").first();
+
+/**
+ * Notion → D1 狀態同步。notionStates：Map(頁面 id（無連字號）→ "已歸檔" | "閱讀完畢")。
+ * 只動 D1 狀態為已歸檔／閱讀完畢且有 notion_page_id 的項目，回傳各類變更筆數。
+ */
+export async function applyNotionStates(db, notionStates, now = new Date().toISOString()) {
+  const rows = (await db.prepare("SELECT id, status, notion_page_id FROM items WHERE status IN (?,?) AND notion_page_id IS NOT NULL").bind(STATUS.DONE, STATUS.READ).all()).results;
+  const out = { read: 0, unread: 0, cancelled: 0 };
+  for (const r of rows) {
+    const ns = notionStates.get(String(r.notion_page_id).replace(/-/g, ""));
+    if (!ns) { await update(db, r.id, { status: STATUS.CANCELLED, push_message_id: null }); out.cancelled++; }
+    else if (ns === STATUS.READ && r.status === STATUS.DONE) { await update(db, r.id, { status: STATUS.READ, read_at: now }); out.read++; }
+    else if (ns === STATUS.DONE && r.status === STATUS.READ) { await update(db, r.id, { status: STATUS.DONE, read_at: null }); out.unread++; }
+  }
+  return out;
+}

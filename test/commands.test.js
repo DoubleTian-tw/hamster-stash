@@ -13,8 +13,8 @@ const source = COMMANDS.map((c) => c.command);
 afterEach(() => vi.unstubAllGlobals());
 
 describe("指令清單一致性", () => {
-  it("來源有五個指令，含 weekly", () => {
-    expect(sorted(source)).toEqual(["help", "pending", "remove", "save", "weekly"]);
+  it("來源有六個指令，含 weekly", () => {
+    expect(sorted(source)).toEqual(["help", "pending", "read", "remove", "save", "weekly"]);
   });
   it("setMyCommands 實際送出的指令 = 來源", async () => {
     let body;

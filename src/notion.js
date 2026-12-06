@@ -1,3 +1,6 @@
+import { applyNotionStates } from "./db.js";
+
+const STATUS_READ = "閱讀完畢";
 const LIMIT = 2000;
 const rtChunks = (s) => {
   s = String(s ?? "");
@@ -57,12 +60,49 @@ export async function archiveToNotion(env, item) {
     body: JSON.stringify({ parent: { type: "data_source_id", data_source_id: env.NOTION_DATA_SOURCE_ID }, properties: props, children: buildChildren(item) }),
     signal: AbortSignal.timeout(15000),
   });
-  if (!res.ok) {
-    let detail = (await res.text().catch(() => "")).slice(0, 200);
-    for (const secret of [env.NOTION_TOKEN].filter(Boolean)) detail = detail.split(secret).join("[redacted]");
-    detail = detail.replace(/\b(secret_|ntn_)[A-Za-z0-9_-]+/g, "[redacted]");
-    throw new Error(`notion ${res.status} ${detail}`);
-  }
+  if (!res.ok) await notionFail(env, res);
   const j = await res.json();
   return { id: j.id, url: j.url || null };
+}
+
+async function notionFail(env, res) {
+  let detail = (await res.text().catch(() => "")).slice(0, 200);
+  for (const secret of [env.NOTION_TOKEN].filter(Boolean)) detail = detail.split(secret).join("[redacted]");
+  detail = detail.replace(/\b(secret_|ntn_)[A-Za-z0-9_-]+/g, "[redacted]");
+  throw Object.assign(new Error(`notion ${res.status} ${detail}`), { status: res.status });
+}
+
+const notionFetch = (env, url, method, body) =>
+  fetch(url, {
+    method,
+    headers: { Authorization: `Bearer ${env.NOTION_TOKEN}`, "Notion-Version": "2026-12-01", "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+/** 把 Notion 頁面狀態改成「閱讀完畢」 */
+export async function markRead(env, pageId) {
+  const res = await notionFetch(env, `https://api.notion.com/v1/pages/${pageId}`, "PATCH", { properties: { 狀態: { select: { name: STATUS_READ } } } });
+  if (!res.ok) await notionFail(env, res);
+}
+
+/**
+ * Notion → D1 單向同步「狀態」。查詢狀態為已歸檔或閱讀完畢的頁面（分頁讀完），
+ * 再依 notion_page_id 對照 D1。任何一頁失敗就整個拋錯，不會因讀不完整而誤判成「已刪除」。
+ */
+export async function syncFromNotion(env, db) {
+  if (!env.NOTION_TOKEN || !env.NOTION_DATA_SOURCE_ID) throw Object.assign(new Error("notion not configured"), { status: 0 });
+  const states = new Map();
+  let cursor;
+  do {
+    const body = { page_size: 100, filter: { or: [{ property: "狀態", select: { equals: "已歸檔" } }, { property: "狀態", select: { equals: STATUS_READ } }] } };
+    if (cursor) body.start_cursor = cursor;
+    const res = await notionFetch(env, `https://api.notion.com/v1/data_sources/${env.NOTION_DATA_SOURCE_ID}/query`, "POST", body);
+    if (!res.ok) await notionFail(env, res);
+    const j = await res.json();
+    if (!Array.isArray(j.results)) throw Object.assign(new Error("notion bad response"), { status: res.status });
+    for (const p of j.results) states.set(String(p.id).replace(/-/g, ""), p.properties?.狀態?.select?.name);
+    cursor = j.has_more ? j.next_cursor : null;
+  } while (cursor);
+  return applyNotionStates(db, states);
 }

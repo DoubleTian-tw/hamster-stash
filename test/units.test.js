@@ -90,7 +90,7 @@ describe("digest", () => {
   it("無項目", async () => {
     const t = await buildDigest(makeDb());
     expect(t.startsWith("本週沒有新收藏。")).toBe(true);
-    expect(t.endsWith("指令：/pending /save /remove /weekly /help")).toBe(true);
+    expect(t.endsWith("指令：/pending /save /remove /read /weekly /help")).toBe(true);
   });
   it("待確認筆數＋依重要度排序、排除舊的", async () => {
     const db = makeDb();

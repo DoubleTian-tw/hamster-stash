@@ -134,12 +134,12 @@ describe("Telegram 呼叫", () => {
     expect(JSON.parse(f.mock.calls[0][1].body).link_preview_options).toEqual({ is_disabled: true });
     vi.unstubAllGlobals();
   });
-  it("setMyCommands 送出五個指令（default scope）", async () => {
+  it("setMyCommands 送出六個指令（default scope）", async () => {
     const f = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, result: true }) });
     vi.stubGlobal("fetch", f);
     await createTelegram({ TELEGRAM_BOT_TOKEN: "t" }).setMyCommands();
     const b = JSON.parse(f.mock.calls[0][1].body);
-    expect(b.commands.map((c) => c.command)).toEqual(["pending", "save", "remove", "weekly", "help"]);
+    expect(b.commands.map((c) => c.command)).toEqual(["pending", "save", "remove", "read", "weekly", "help"]);
     expect(b.scope).toEqual({ type: "default" });
     vi.unstubAllGlobals();
   });
@@ -163,13 +163,13 @@ describe("導覽", () => {
     await send(db, d, msg("/help"));
     for (const k of ["/pending", "/save", "/remove", "/help", "分享"]) expect(d.sent[0].text).toContain(k);
     await send(db, d, msg("閒聊"));
-    expect(d.sent.at(-1).text).toContain("指令：/pending /save /remove /weekly /help");
+    expect(d.sent.at(-1).text).toContain("指令：/pending /save /remove /read /weekly /help");
   });
   it("每週彙整呼叫 setMyCommands，失敗不影響發送", async () => {
     const db = makeDb(), d = makeDeps();
     d.tg.setMyCommands = vi.fn(async () => { throw new Error("x"); });
     await expect(sendDigest({ ALLOWED_TELEGRAM_USER_ID: "42" }, d.tg, db)).resolves.toBeUndefined();
-    expect(d.sent[0].text).toContain("指令：/pending /save /remove /weekly /help");
+    expect(d.sent[0].text).toContain("指令：/pending /save /remove /read /weekly /help");
     expect(d.tg.setMyCommands).toHaveBeenCalled();
   });
 });

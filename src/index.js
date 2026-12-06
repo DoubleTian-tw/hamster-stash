@@ -2,6 +2,18 @@ import { handleUpdate } from "./handler.js";
 import { sendDigest } from "./digest.js";
 import { createTelegram } from "./telegram.js";
 import { purgePendingInputs } from "./db.js";
+import { markRead, syncFromNotion } from "./notion.js";
+import { pushDaily, safeSync } from "./reading.js";
+
+export const DAILY_CRON = "0 0 * * *"; // UTC 00:00 = 台灣 08:00
+
+/** 依 cron 分流：每日只推一則；其餘（週日）維持清理＋彙整 */
+export async function runScheduled(event, env, deps) {
+  if (event?.cron === DAILY_CRON) return pushDaily(env, deps);
+  await purgePendingInputs(env.DB, new Date(Date.now() - 7 * 86400000).toISOString()).catch(() => {});
+  await safeSync(env, deps);
+  await sendDigest(env, deps.tg, env.DB);
+}
 
 function safeEqual(a, b) {
   if (!a || !b || a.length !== b.length) return false;
@@ -22,12 +34,7 @@ export default {
     ctx.waitUntil(handleUpdate(update, env)); // 先回 200，避免 Telegram 因逾時重送
     return new Response("ok");
   },
-  async scheduled(_event, env, ctx) {
-    ctx.waitUntil(
-      (async () => {
-        await purgePendingInputs(env.DB, new Date(Date.now() - 7 * 86400000).toISOString()).catch(() => {});
-        await sendDigest(env, createTelegram(env), env.DB);
-      })(),
-    );
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runScheduled(event, env, { tg: createTelegram(env), markRead, sync: (e) => syncFromNotion(e, e.DB) }));
   },
 };

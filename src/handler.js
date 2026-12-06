@@ -2,11 +2,13 @@ import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
 import { summarize, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip } from "./telegram.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
-import { archiveToNotion, itemTitle } from "./notion.js";
+import { archiveToNotion, markRead, syncFromNotion, itemTitle } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
+import { doneButtons, handleReadingCallback, handleReadCommand, safeSync } from "./reading.js";
+export { notionUrlOf } from "./reading.js";
 
-const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, fetchPage, archive: archiveToNotion });
+const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, fetchPage, archive: archiveToNotion, markRead, sync: (e) => syncFromNotion(e, e.DB) });
 
 const MAX_LINKS = 3;
 export const HINT = `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${COMMAND_LINE}`;
@@ -28,12 +30,6 @@ const NO_SUPPLEMENT_DONE = "這筆已經歸檔了，不能再補內容。";
 const ARCHIVED_REMOVE = "已歸檔的項目請在 Notion 裡刪除。";
 
 const tpe = (iso) => new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
-
-export function notionUrlOf(item) {
-  if (item.notion_url) return item.notion_url;
-  if (item.notion_page_id) return `https://www.notion.so/${String(item.notion_page_id).replace(/-/g, "")}`;
-  return null;
-}
 
 const rmButton = (id) => [{ text: "🗑 不收藏", callback_data: `rm:${id}` }];
 
@@ -171,7 +167,11 @@ async function handleMessage(msg, env, d) {
         : { text: itemTitle(r).slice(0, 20), callback_data: `pc:${r.id}` }]);
       return void (await d.tg.sendMessage(chat, body, { reply_markup: { inline_keyboard: kb } }));
     }
-    if (name === "weekly") return pushDigest(env, d.tg, env.DB, chat); // 與週日 cron 同一個彙整函式，只推訊息
+    if (name === "read") return handleReadCommand(env, d, chat);
+    if (name === "weekly") { // 與週日 cron 同一個彙整函式，只推訊息（先同步 Notion 狀態）
+      await safeSync(env, d);
+      return pushDigest(env, d.tg, env.DB, chat);
+    }
     if (name === "remove") {
       const rows = await db.listRemovable(env.DB, 10);
       if (!rows.length) return void (await d.tg.sendMessage(chat, "目前沒有待確認的項目。"));
@@ -198,14 +198,6 @@ async function handleMessage(msg, env, d) {
   if (boundItem) return supplement(env, d, boundItem, { text });
   if (replied?.from?.is_bot) return showMenu(env, d, msg, { kind: "text", content: text });
   await d.tg.sendMessage(chat, HINT);
-}
-
-function doneButtons(item) {
-  const row = [];
-  const n = notionUrlOf(item);
-  if (n) row.push({ text: "在 Notion 開啟", url: n });
-  if (linkOf(item)) row.push({ text: "原始貼文", url: linkOf(item) });
-  return row.length ? { inline_keyboard: [row] } : undefined;
 }
 
 async function archive(env, d, item, chat) {
@@ -243,7 +235,7 @@ async function handleRemoveCallback(kind, id, cb, env, d) {
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
   const item = await db.getItem(env.DB, Number(id));
   if (!item || !chat) return void (await d.tg.answerCallback(cb.id, "找不到這筆收藏"));
-  if (item.status === db.STATUS.DONE) {
+  if (item.status === db.STATUS.DONE || item.status === db.STATUS.READ) {
     await d.tg.answerCallback(cb.id);
     const kb = doneButtons(item);
     return void (await d.tg.sendMessage(chat, ARCHIVED_REMOVE, kb ? { reply_markup: { inline_keyboard: [kb.inline_keyboard[0].filter((b) => b.text === "在 Notion 開啟")].filter((r) => r.length) } } : {}));
@@ -300,6 +292,7 @@ async function handleCallback(cb, env, d) {
     return void (await d.tg.sendMessage(cb.message.chat.id, HELP));
   }
   if (["s", "sn", "sc"].includes(kind)) return handleMenuCallback(kind, a, b, cb, env, d);
+  if (["rl", "rv", "rd", "sk", "sb"].includes(kind)) return handleReadingCallback(kind, a, cb, env, d);
   if (["pc", "rs"].includes(kind)) return handlePendingCallback(kind, a, cb, env, d);
   if (["rm", "rmy", "rmn"].includes(kind)) return handleRemoveCallback(kind, a, cb, env, d);
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
@@ -307,6 +300,7 @@ async function handleCallback(cb, env, d) {
   if (!item || !chat) return void (await d.tg.answerCallback(cb.id));
   if (item.status === db.STATUS.DONE) return void (await d.tg.answerCallback(cb.id, "這筆已經歸檔了"));
   if (item.status === db.STATUS.CANCELLED) return void (await d.tg.answerCallback(cb.id, "這筆已取消收藏"));
+  if (item.status === db.STATUS.READ) return void (await d.tg.answerCallback(cb.id, "這筆已經讀完了"));
   if (item.status !== db.STATUS.PENDING) return void (await d.tg.answerCallback(cb.id));
   if (item.bot_message_id !== msgId) return void (await d.tg.answerCallback(cb.id, "這則訊息已更新，請用最新的那則"));
 
