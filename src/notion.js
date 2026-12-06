@@ -86,33 +86,38 @@ export async function markRead(env, pageId) {
   if (!res.ok) await notionFail(env, res);
 }
 
-/** 讀頁面「狀態」：select 或 status 型別都接受；讀不到回 undefined */
-export function readStateName(page) {
-  const p = page?.properties?.["狀態"];
-  const name = p?.select?.name ?? p?.status?.name;
-  return typeof name === "string" && name ? name : undefined;
-}
-
 /**
- * Notion → D1 單向同步「狀態」。不帶 filter、分頁讀完整個資料來源（個人用量很小），
- * 讀完才對照 D1，並由 applyNotionStates 的護欄決定是否套用。
- * 任何一頁失敗就整個拋錯。診斷日誌只記數量與布林。
+ * 查詢某個狀態的所有頁面 id（分頁讀完）。
+ * 注意：data_sources query 的回應預設只帶標題屬性（實測 properties 只有「標題」），讀不到「狀態」，
+ * 所以改用 select equals 篩選，由「查詢條件」決定狀態，不靠回應內容。
  */
-export async function syncFromNotion(env, db) {
-  if (!env.NOTION_TOKEN || !env.NOTION_DATA_SOURCE_ID) throw Object.assign(new Error("notion not configured"), { status: 0 });
-  const states = new Map();
-  let cursor, pages = 0, withState = 0;
+async function queryIdsByStatus(env, name) {
+  const ids = [];
+  let cursor;
   do {
-    const body = { page_size: 100 };
+    const body = { page_size: 100, filter: { property: "狀態", select: { equals: name } } };
     if (cursor) body.start_cursor = cursor;
     const res = await notionFetch(env, `https://api.notion.com/v1/data_sources/${env.NOTION_DATA_SOURCE_ID}/query`, "POST", body);
     if (!res.ok) await notionFail(env, res);
     const j = await res.json();
     if (!Array.isArray(j.results)) throw Object.assign(new Error("notion bad response"), { status: res.status });
-    for (const p of j.results) { const n = readStateName(p); pages++; if (n) withState++; states.set(p.id, n); }
+    for (const p of j.results) ids.push(p.id);
     cursor = j.has_more ? j.next_cursor : null;
   } while (cursor);
+  return ids;
+}
+
+/**
+ * Notion → D1 單向同步「狀態」：分別查「已歸檔」「閱讀完畢」兩組頁面（各自分頁讀完），
+ * 再由 applyNotionStates 對照 D1（含護欄）。任何一次查詢失敗就整個拋錯。診斷日誌只記數量。
+ */
+export async function syncFromNotion(env, db) {
+  if (!env.NOTION_TOKEN || !env.NOTION_DATA_SOURCE_ID) throw Object.assign(new Error("notion not configured"), { status: 0 });
+  const states = new Map();
+  const [done, read] = [await queryIdsByStatus(env, "已歸檔"), await queryIdsByStatus(env, STATUS_READ)];
+  for (const id of done) states.set(id, "已歸檔");
+  for (const id of read) states.set(id, STATUS_READ); // 同一頁不會同時符合兩者，保險起見後者覆蓋
   const r = await applyNotionStates(db, states);
-  console.log(JSON.stringify({ ev: "sync", pages, withState, ...r }));
+  console.log(JSON.stringify({ ev: "sync", notionDone: done.length, notionRead: read.length, ...r }));
   return r;
 }

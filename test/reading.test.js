@@ -206,14 +206,17 @@ describe("彙整", () => {
 });
 
 describe("Notion 狀態同步", () => {
-  const page = (id, st) => ({ id, properties: { 狀態: { select: { name: st } } } });
+  // 模擬真實行為：回應只帶標題、不帶「狀態」；依 filter 的 select equals 篩選；分頁以 50 筆為一頁
+  const page = (id, st) => ({ id, st, properties: { 標題: {} } });
   const stubNotion = (pages) => {
     const calls = [];
     vi.stubGlobal("fetch", vi.fn(async (_u, init) => {
       const b = JSON.parse(init.body); calls.push(b);
-      const i = b.start_cursor ? Number(b.start_cursor) : 0;
-      const chunk = pages[i];
-      return { ok: true, status: 200, json: async () => ({ results: chunk, has_more: i + 1 < pages.length, next_cursor: String(i + 1) }) };
+      const want = b.filter.select.equals;
+      const all = pages.flat().filter((p) => p.st === want);
+      const i = b.start_cursor ? Number(b.start_cursor) : 0, size = pages.length > 1 ? 1 : 100;
+      const chunk = all.slice(i, i + size).map(({ id, properties }) => ({ id, properties }));
+      return { ok: true, status: 200, json: async () => ({ results: chunk, has_more: i + size < all.length, next_cursor: String(i + size) }) };
     }));
     return calls;
   };
@@ -223,7 +226,7 @@ describe("Notion 狀態同步", () => {
     const read = add(db, { page: "aaaa-1" }), unread = add(db, { page: "bbbb-2", status: "閱讀完畢" }), gone = add(db, { page: "cccc-3" }), same = add(db, { page: "dddd-4" });
     const calls = stubNotion([[page("aaaa1", "閱讀完畢")], [page("bbbb-2", "已歸檔"), page("dddd4", "已歸檔")]]);
     const r = await syncFromNotion(NE(db), db);
-    expect(calls).toHaveLength(2); // 分頁讀完
+    expect(calls).toHaveLength(3); // 已歸檔 2 頁＋閱讀完畢 1 頁，分頁讀完
     expect(r).toMatchObject({ read: 1, unread: 1, restored: 0, notFound: 1, aborted: null });
     expect(row(db, read).status).toBe("閱讀完畢"); expect(row(db, read).read_at).toBeTruthy();
     expect(row(db, unread).status).toBe("已歸檔"); expect(row(db, unread).read_at).toBeNull();
@@ -238,19 +241,13 @@ describe("Notion 狀態同步", () => {
     expect(r.matched).toBe(2);
     expect(row(db, a).status).toBe("閱讀完畢"); expect(row(db, b).status).toBe("閱讀完畢");
   });
-  it("狀態 undefined／非 select／空值：略過該頁，不改", async () => {
+  it("回應不帶狀態屬性也能同步（狀態由查詢條件決定）；其他狀態的頁面略過", async () => {
     const db = makeDb();
-    const a = add(db, { page: "aaaa-1" }), b = add(db, { page: "bbbb-2" }), c = add(db, { page: "cccc-3" }), e = add(db, { page: "dddd-4" });
-    stubNotion([[{ id: "aaaa1", properties: {} }, { id: "bbbb2", properties: { 狀態: { select: null } } }, { id: "cccc3", properties: { 狀態: { select: { name: "其他" } } } }, page("dddd4", "閱讀完畢")]]);
+    const a = add(db, { page: "aaaa-1" }), b = add(db, { page: "bbbb-2" }), c = add(db, { page: "cccc-3" });
+    stubNotion([[page("aaaa1", "閱讀完畢"), page("bbbb2", undefined), page("cccc3", "其他")]]);
     const r = await syncFromNotion(NE(db), db);
-    expect(r.aborted).toBe("low_match"); // 4 筆只對上 1 筆，整批放棄
-    for (const id of [a, b, c, e]) expect(row(db, id).status).toBe("已歸檔");
-  });
-  it("status 型別的屬性也能讀", async () => {
-    const db = makeDb(); const a = add(db, { page: "aaaa-1" });
-    stubNotion([[{ id: "aaaa1", properties: { 狀態: { status: { name: "閱讀完畢" } } } }]]);
-    await syncFromNotion(NE(db), db);
-    expect(row(db, a).status).toBe("閱讀完畢");
+    expect(r.aborted).toBe("low_match"); // 3 筆只對上 1 筆，整批放棄
+    for (const id of [a, b, c]) expect(row(db, id).status).toBe("已歸檔");
   });
   it("0 筆：整批放棄，不改任何狀態", async () => {
     const db = makeDb(); const a = add(db, { page: "aaaa-1" }), b = add(db, { page: "bbbb-2", status: "閱讀完畢" });
