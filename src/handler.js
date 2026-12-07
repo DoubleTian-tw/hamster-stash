@@ -2,13 +2,13 @@ import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
 import { summarize, classifyDepth, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip } from "./telegram.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
-import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth } from "./notion.js";
+import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelect } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
 import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent, syncDepthToNotion } from "./reading.js";
 export { notionUrlOf } from "./reading.js";
 
-const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth });
+const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelect: setNotionSelect });
 
 const MAX_LINKS = 3;
 export const HINT = `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${COMMAND_LINE}`;
@@ -179,7 +179,7 @@ async function handleMessage(msg, env, d) {
       return void (await d.tg.sendMessage(chat, body, { reply_markup: { inline_keyboard: kb } }));
     }
     if (name === "read") return handleReadCommand(env, d, chat);
-    if (name === "backfill_depth") return backfillDepth(env, d, chat); // 只有 owner 能用（handleUpdate 已擋其他人），不列在選單
+    if (name === "sort") return sortDepth(env, d, chat, /^all$/i.test(arg)); // 只有 owner 能用（handleUpdate 已擋其他人），不列在選單
     if (name === "weekly") { // 與週日 cron 同一個彙整函式，只推訊息（先同步 Notion 狀態）
       await safeSync(env, d);
       return pushDigest(env, d.tg, env.DB, chat);
@@ -212,45 +212,52 @@ async function handleMessage(msg, env, d) {
   await d.tg.sendMessage(chat, HINT);
 }
 
-/** 一次最多處理幾則、以及開始新一則前最多已用幾毫秒（waitUntil 背景工作約 30 秒上限；沒做完的保留為空，重跑即可） */
-export const BACKFILL_MAX = 12;
-export const BACKFILL_BUDGET_MS = 18000;
+/** 一次最多處理幾則、以及開始新一則前最多已用幾毫秒（waitUntil 背景工作約 30 秒上限；沒做完的下次再打一次即可續跑） */
+export const SORT_MAX = 12;
+export const SORT_BUDGET_MS = 18000;
 
 /**
- * /backfill_depth：為 depth 為空的「已歸檔」項目逐則呼叫 Gemini 判斷一次（失敗者保留為空，可重跑），
- * 完成後列出快讀／深讀各幾則與標題。遵守 Gemini 現有逾時與重試規則；不改 Notion 以外的任何狀態。
+ * /sort：只判斷 depth 為空的「已歸檔」項目；/sort all：用目前準則重判全部已歸檔項目，但跳過 owner 手動改過的
+ * （events 有 depth_changed／edited）。逐則呼叫 Gemini、遵守現有逾時與重試規則；失敗者維持原狀，可重跑。
  */
-async function backfillDepth(env, d, chat) {
-  const todo = await db.listUnlabeledDepth(env.DB);
-  if (!todo.length) return void (await d.tg.sendMessage(chat, "沒有需要補標的項目（已歸檔的收藏都已有消化方式）。"));
-  const batch = todo.slice(0, BACKFILL_MAX);
-  await d.tg.sendMessage(chat, `開始為 ${batch.length} 則已歸檔收藏判斷消化方式（共 ${todo.length} 則待補），請稍候…`);
+async function sortDepth(env, d, chat, all) {
+  const cmd = all ? "/sort all" : "/sort";
+  const { todo, skipped } = await db.listForSort(env.DB, all);
+  const skipNote = skipped ? `（另有 ${skipped} 則你手動改過，已跳過）` : "";
+  if (!todo.length) return void (await d.tg.sendMessage(chat, `沒有需要${all ? "重判" : "補標"}的項目${all ? "（已歸檔的收藏都已用新準則判過）" : "（已歸檔的收藏都已有消化方式）"}。${skipNote}`));
+  const batch = todo.slice(0, SORT_MAX);
+  await d.tg.sendMessage(chat, `開始${all ? "重判" : "判斷"} ${batch.length} 則已歸檔收藏的消化方式（共 ${todo.length} 則待處理），請稍候…`);
   const supported = d.depthSupported ? await d.depthSupported(env).catch(() => false) : false;
   const quick = [], deep = [], failed = [];
+  const changed = new Map();
   const t0 = Date.now();
   let processed = 0;
   for (const item of batch) {
-    if (processed && Date.now() - t0 > BACKFILL_BUDGET_MS) break;
+    if (processed && Date.now() - t0 > SORT_BUDGET_MS) break;
     processed++;
     try {
       await logEvent(env, item.id, db.EVENT.SUMMARIZE, db.SOURCE.MANUAL);
       const { depth } = await d.classifyDepth(env, item);
-      await db.update(env.DB, item.id, { depth });
+      const fields = { depth, depth_rubric: db.DEPTH_RUBRIC };
+      if (depth === db.DEPTH.QUICK) fields.in_progress_at = null;
+      await db.update(env.DB, item.id, fields);
       (depth === db.DEPTH.DEEP ? deep : quick).push(item);
-      await syncDepthToNotion(env, d, item, depth, supported);
+      if (item.depth && item.depth !== depth) changed.set(item.id, item.depth);
+      if (item.depth !== depth) await syncDepthToNotion(env, d, item, depth, supported);
     } catch (e) {
       failed.push(item);
       if (e?.status === 429 || e?.status === 402) break; // 額度用完就別再打了
     }
   }
   const left = todo.length - quick.length - deep.length;
-  const list = (arr) => arr.map((it, i) => `${i + 1}. ${itemTitle(it)}`).join("\n");
-  const lines = [`消化方式補標完成：⚡ 快讀 ${quick.length} 則、📖 深讀 ${deep.length} 則`];
+  const list = (arr) => arr.map((it, i) => `${i + 1}. ${itemTitle(it)}${changed.has(it.id) ? `（原${changed.get(it.id)}）` : ""}`).join("\n");
+  const lines = [`消化方式${all ? "重判" : "補標"}完成：⚡ 快讀 ${quick.length} 則、📖 深讀 ${deep.length} 則${changed.size ? `（其中 ${changed.size} 則和原本不同）` : ""}`];
   if (deep.length) lines.push("", `📖 深讀（${deep.length}）`, list(deep));
   if (quick.length) lines.push("", `⚡ 快讀（${quick.length}）`, list(quick));
-  if (failed.length) lines.push("", `判斷失敗 ${failed.length} 則，保留為空（沒有遺失）。`);
-  if (left > 0) lines.push("", `還有 ${left} 則沒補標，請再執行一次 /backfill_depth。`);
-  lines.push("", "判斷不準的話，用 /read 展開那則，按「改成快讀／改成深讀」修正。");
+  if (failed.length) lines.push("", `判斷失敗 ${failed.length} 則，維持原狀（沒有遺失）。`);
+  if (skipNote) lines.push("", skipNote.slice(1, -1));
+  lines.push("", left > 0 ? `還剩 ${left} 則，需要再打一次 ${cmd}。` : "全部處理完了，不用再打。");
+  lines.push("判斷不準的話，用 /read 展開那則，按「✏️ 編輯」修正。");
   await d.tg.sendMessage(chat, clip(lines.join("\n")));
 }
 
@@ -343,13 +350,13 @@ async function handlePendingCallback(kind, id, cb, env, d) {
 }
 
 async function handleCallback(cb, env, d) {
-  const [kind, a, b] = (cb.data || "").split(":");
+  const [kind, a, b, c] = (cb.data || "").split(":");
   if (kind === "help") {
     await d.tg.answerCallback(cb.id);
     return void (await d.tg.sendMessage(cb.message.chat.id, HELP));
   }
   if (["s", "sn", "sc"].includes(kind)) return handleMenuCallback(kind, a, b, cb, env, d);
-  if (["rt", "rl", "rx", "rv", "rd", "rr", "sk", "sb", "sd", "rb", "ip", "dv", "dt", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d);
+  if (["rt", "rl", "rx", "rv", "rd", "rr", "sk", "sb", "sd", "rb", "ip", "dv", "dt", "ed", "eu", "ex", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d, c);
   if (["pc", "rs"].includes(kind)) return handlePendingCallback(kind, a, cb, env, d);
   if (["rm", "rmy", "rmn"].includes(kind)) return handleRemoveCallback(kind, a, cb, env, d);
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;

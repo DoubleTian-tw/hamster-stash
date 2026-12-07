@@ -65,6 +65,12 @@ export async function setNotionDepth(env, pageId, depth) {
   if (!res.ok) await notionFail(env, res);
 }
 
+/** 更新頁面的某個 select 屬性（重要度、標籤）；失敗拋錯，由呼叫端決定是否改 D1 */
+export async function setNotionSelect(env, pageId, prop, name) {
+  const res = await notionFetch(env, `${api(env)}/v1/pages/${pageId}`, "PATCH", { properties: { [prop]: { select: { name } } } });
+  if (!res.ok) await notionFail(env, res);
+}
+
 export async function archiveToNotion(env, item) {
   const props = {
     標題: { title: rtChunks(itemTitle(item)).slice(0, 1) },

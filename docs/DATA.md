@@ -19,12 +19,12 @@
 - **重要度（`IMPORTANCE` in `src/telegram.js`，3 級）**：`高`、`中`、`低`
 - **平台（`platformOf` in `src/fetcher.js`，4 類）**：`Threads`、`IG`、`FB`、`其他`（依網址網域判斷；不存作者）
 - **消化方式（`DEPTH` in `src/db.js`）**：`快讀`（看摘要就夠）、`深讀`（要找時間看原文或動手做）；`items.depth` 為 NULL（既有項目尚未補標）視同快讀。
-- **事件類型（`EVENT` in `src/db.js`）**：`saved`（新收藏或重新收藏已取消的連結）、`archived`（寫入 Notion 成功）、`pushed`（每日推播送出，每則一筆）、`done`（看完）、`released`（放生）、`snoozed`（下次再說）、`revived`（從已放生／閱讀完畢回到已歸檔）、`summarize_call`（每次呼叫 Gemini 前記一筆，含失敗；`/backfill_depth` 每則也記一筆）、`picked`（深讀挑成進行中）、`depth_changed`（切換消化方式）
+- **事件類型（`EVENT` in `src/db.js`）**：`saved`（新收藏或重新收藏已取消的連結）、`archived`（寫入 Notion 成功）、`pushed`（每日推播送出，每則一筆）、`done`（看完）、`released`（放生）、`snoozed`（下次再說）、`revived`（從已放生／閱讀完畢回到已歸檔）、`summarize_call`（每次呼叫 Gemini 前記一筆，含失敗；`/sort` 每則也記一筆）、`picked`（深讀挑成進行中）、`depth_changed`（切換消化方式，含編輯面板與確認卡）、`edited`（單篇編輯重要度或分類）
 - **事件來源（`SOURCE` in `src/db.js`）**：`daily`（每日推播卡）、`read`（`/read` 卡與已放生清單）、`manual`（使用者在聊天中收藏／歸檔／觸發摘要，或在 Notion 手動改狀態後經同步偵測）、`weekly`（保留給週彙整互動，尚未使用）、`deep`（深讀時段的卡片與按鈕）
 
 ---
 
-## 2. D1 資料表結構（目前生效至 `0006_depth.sql`）
+## 2. D1 資料表結構（目前生效至 `0007_depth_rubric.sql`）
 
 ### 2.1 `items`（收藏主表）
 | 欄位 | 型別 | 預設／約束 | 用途 |
@@ -58,6 +58,7 @@
 | `push_message_id` | INTEGER | | 所屬的最新一張每日推播卡 Telegram message ID（一張卡對應最多 3 則；新推播前全部清空，按過按鈕的該則也清空） |
 | `depth` | TEXT | | 消化方式（`快讀`／`深讀`）；Gemini 摘要時判斷，使用者可切換；NULL＝尚未補標，視同快讀（`0006`） |
 | `in_progress_at` | TEXT | | 深讀「進行中」的挑選時間；NULL＝沒在進行中，最多同時 2 則；看完、放生、切成快讀或 Notion 同步離開已歸檔時清空（`0006`） |
+| `depth_rubric` | INTEGER | | 該項目的 `depth` 是依第幾版判斷準則判的（`DEPTH_RUBRIC` in `src/db.js`，目前 2）；NULL＝舊準則。`/sort all` 只重判版本較低且未被手動改過的項目，Gemini 摘要與 `/sort` 判完會寫入目前版本（`0007`） |
 | `created_at` | TEXT | NOT NULL | 建立時間（ISO 8601 UTC） |
 
 - **索引**：`idx_items_status_created (status, created_at)`、`idx_items_url_norm (url_norm)`、`idx_items_bot_message (chat_id, bot_message_id)`。
@@ -98,8 +99,8 @@
 | `標題` | title | `itemTitle(item)` | 上限 100 字 |
 | `連結` | url | `items.url` | 有值才寫入 |
 | `摘要` | rich_text | `one_liner \|\| summary` | 上限 2000 字 |
-| `標籤` | select | `selected_tag` | 5 類固定選項 |
-| `重要度` | select | `importance` | `高`／`中`／`低` |
+| `標籤` | select | `selected_tag` | 5 類固定選項；單篇編輯時先 PATCH 此欄位成功才改 D1 |
+| `重要度` | select | `importance` | `高`／`中`／`低`；單篇編輯時先 PATCH 此欄位成功才改 D1 |
 | `狀態` | select | `已歸檔`／`閱讀完畢`／`放生` | 歸檔寫 `已歸檔`；點「看完了」PATCH 為 `閱讀完畢`；點「放生」PATCH 為 `放生`；救回 PATCH 回 `已歸檔`。「放生」選項於第一次寫入時由 Notion 自動新增（需 Integration 有資料庫寫入權限，否則請手動新增此選項） |
 | `日期` | date | 歸檔當天 | `Asia/Taipei`（`YYYY-MM-DD`） |
 | `平台` | select | `platform` | `Threads`／`IG`／`FB`／`其他` |

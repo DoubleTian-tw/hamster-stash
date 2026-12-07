@@ -1,7 +1,7 @@
 export const STATUS = { PENDING: "待確認", DONE: "已歸檔", UNSUMMARIZED: "未摘要", CANCELLED: "已取消", READ: "閱讀完畢", RELEASED: "已放生" };
 /** D1 狀態 → Notion「狀態」select 值（只有歸檔後的三種會寫進 Notion） */
 export const NOTION_STATUS = { [STATUS.DONE]: "已歸檔", [STATUS.READ]: "閱讀完畢", [STATUS.RELEASED]: "放生" };
-export const EVENT = { SAVED: "saved", ARCHIVED: "archived", PUSHED: "pushed", DONE: "done", RELEASED: "released", SNOOZED: "snoozed", REVIVED: "revived", SUMMARIZE: "summarize_call", PICKED: "picked", DEPTH_CHANGED: "depth_changed" };
+export const EVENT = { SAVED: "saved", ARCHIVED: "archived", PUSHED: "pushed", DONE: "done", RELEASED: "released", SNOOZED: "snoozed", REVIVED: "revived", SUMMARIZE: "summarize_call", PICKED: "picked", DEPTH_CHANGED: "depth_changed", EDITED: "edited" };
 export const SOURCE = { DAILY: "daily", READ: "read", WEEKLY: "weekly", MANUAL: "manual", DEEP: "deep" };
 /** 消化方式：快讀（看摘要就夠）／深讀（要找時間看原文或動手做）。NULL（尚未補標）視同快讀 */
 export const DEPTH = { QUICK: "快讀", DEEP: "深讀" };
@@ -10,6 +10,8 @@ export const isDepth = (v) => v === DEPTH.QUICK || v === DEPTH.DEEP;
 export const depthOf = (item) => (item?.depth === DEPTH.DEEP ? DEPTH.DEEP : DEPTH.QUICK);
 export const depthLabel = (d) => `${DEPTH_ICON[d] || ""}${d}`;
 export const MAX_IN_PROGRESS = 2;
+/** 目前消化方式判斷準則的版本；改準則時加 1，/sort all 會重判版本較低的項目 */
+export const DEPTH_RUBRIC = 2;
 const DEPTH_SQL = { [DEPTH.QUICK]: "COALESCE(depth,'快讀')='快讀'", [DEPTH.DEEP]: "depth='深讀'" };
 const J = (v) => JSON.stringify(v ?? []);
 
@@ -28,8 +30,8 @@ export const findByBotMessage = (db, chat_id, mid) => db.prepare("SELECT * FROM 
 
 export async function setResult(db, id, r) {
   await db
-    .prepare("UPDATE items SET title=?, one_liner=?, summary=?, key_points=?, list_items=?, cautions=?, is_truncated=?, candidate_tags=?, status=?, awaiting_screenshot=?, selected_tag=NULL, importance=NULL, depth=? WHERE id=?")
-    .bind(r.title, r.one_liner, r.one_liner, J(r.key_points), J(r.list_items), J(r.cautions), r.is_truncated ? 1 : 0, JSON.stringify(r.tags), STATUS.PENDING, r.needsScreenshot ? 1 : 0, isDepth(r.depth) ? r.depth : DEPTH.QUICK, id)
+    .prepare("UPDATE items SET title=?, one_liner=?, summary=?, key_points=?, list_items=?, cautions=?, is_truncated=?, candidate_tags=?, status=?, awaiting_screenshot=?, selected_tag=NULL, importance=NULL, depth=?, depth_rubric=? WHERE id=?")
+    .bind(r.title, r.one_liner, r.one_liner, J(r.key_points), J(r.list_items), J(r.cautions), r.is_truncated ? 1 : 0, JSON.stringify(r.tags), STATUS.PENDING, r.needsScreenshot ? 1 : 0, isDepth(r.depth) ? r.depth : DEPTH.QUICK, DEPTH_RUBRIC, id)
     .run();
 }
 
@@ -129,9 +131,20 @@ export const countInProgress = async (db) =>
 /** 深讀候選（不含進行中）：重要度高→收藏最早 */
 export const listDeepCandidates = async (db, limit = 5) =>
   (await db.prepare(`SELECT * FROM items WHERE status=? AND depth='深讀' AND in_progress_at IS NULL ORDER BY ${IMP_RANK}, created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
-/** 還沒補標消化方式的已歸檔項目（/backfill_depth 用），舊→新 */
-export const listUnlabeledDepth = async (db) =>
-  (await db.prepare("SELECT * FROM items WHERE status=? AND depth IS NULL ORDER BY id").bind(STATUS.DONE).all()).results;
+const MANUAL_EDITED = "EXISTS (SELECT 1 FROM events e WHERE e.item_id=items.id AND e.type IN ('depth_changed','edited'))";
+/**
+ * /sort 的處理對象（已歸檔，舊→新）：
+ * - 一般：depth 為空
+ * - all：判斷準則版本低於目前版本、且沒被 owner 手動改過（events 有 depth_changed／edited 者跳過）
+ * 回傳 { todo, skipped }（skipped＝all 模式下因手動改過而跳過的則數）
+ */
+export async function listForSort(db, all = false) {
+  if (!all) return { todo: (await db.prepare("SELECT * FROM items WHERE status=? AND depth IS NULL ORDER BY id").bind(STATUS.DONE).all()).results, skipped: 0 };
+  const base = "SELECT * FROM items WHERE status=? AND COALESCE(depth_rubric,0)<?";
+  const todo = (await db.prepare(`${base} AND NOT ${MANUAL_EDITED} ORDER BY id`).bind(STATUS.DONE, DEPTH_RUBRIC).all()).results;
+  const skipped = (await db.prepare(`SELECT COUNT(*) AS n FROM items WHERE status=? AND COALESCE(depth_rubric,0)<? AND ${MANUAL_EDITED}`).bind(STATUS.DONE, DEPTH_RUBRIC).first()).n;
+  return { todo, skipped };
+}
 
 // ---- 週彙整用：依消化方式統計 ----
 /** { 快讀: { type: n }, 深讀: { type: n } }（created_at >= sinceIso；depth 為 NULL 視同快讀） */

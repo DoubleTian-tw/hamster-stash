@@ -1,6 +1,7 @@
 import * as db from "./db.js";
 import { formatReading, clip, TG_LIMIT } from "./telegram.js";
 import { itemTitle } from "./notion.js";
+import { TAGS } from "./gemini.js";
 
 const LEVELS = ["高", "中", "低"];
 export const DAILY_COUNT = 3;
@@ -31,6 +32,26 @@ export function doneButtons(item) {
   return row.length ? { inline_keyboard: [row] } : undefined;
 }
 
+const editButton = (item, ctx, text = "✏️ 編輯") => ({ text, callback_data: `ed:${item.id}:${ctx}` });
+
+/** 編輯來源 → 事件 source。d＝每日推播卡、e＝從推播卡展開的獨立編輯卡（同屬每日）、p＝深讀時段、r＝/read */
+const EDIT_SOURCE = { d: SOURCE.DAILY, e: SOURCE.DAILY, p: SOURCE.DEEP, r: SOURCE.READ };
+const IMP_FIELDS = LEVELS;
+
+/** 編輯面板：消化方式、重要度、分類（5 類）＋返回；目前值打 ✅ */
+export function editKeyboard(item, ctx) {
+  const mark = (on, t) => (on ? "✅ " : "") + t;
+  const cur = db.depthOf(item);
+  const b = (text, v) => ({ text, callback_data: `eu:${item.id}:${ctx}:${v}` });
+  const rows = [
+    [b(mark(cur === DEPTH.QUICK, "⚡ 快讀"), "dq"), b(mark(cur === DEPTH.DEEP, "📖 深讀"), "dd")],
+    IMP_FIELDS.map((l, i) => b(mark(item.importance === l, `重要度 ${l}`), `i${i}`)),
+  ];
+  for (let i = 0; i < TAGS.length; i += 2) rows.push(TAGS.slice(i, i + 2).map((t, j) => b(mark(item.selected_tag === t, t), `t${i + j}`)));
+  rows.push([{ text: "↩️ 返回", callback_data: `ex:${item.id}:${ctx}` }]);
+  return { inline_keyboard: rows };
+}
+
 /**
  * 導讀卡：看完了／放生／下次再說＋連結列。
  * ctx：r＝/read 展開（下次再說回清單；多一顆切換深度，深讀項目多一顆「設為進行中」）、p＝深讀時段展開（下次再說保留進行中）
@@ -42,12 +63,12 @@ export function readingKeyboard(item, ctx = "r") {
     { text: "⏭ 下次再說", callback_data: ctx === "p" ? `sd:${item.id}` : `sb:${item.importance}:${item.id}` },
   ]];
   if (ctx === "r") {
-    const deep = db.depthOf(item) === DEPTH.DEEP;
     const row = [];
-    if (deep && !item.in_progress_at) row.push({ text: "📌 設為進行中", callback_data: `ip:${item.id}` });
-    row.push({ text: deep ? "⚡ 改成快讀" : "📖 改成深讀", callback_data: `dt:${item.id}:r` });
+    if (db.depthOf(item) === DEPTH.DEEP && !item.in_progress_at) row.push({ text: "📌 設為進行中", callback_data: `ip:${item.id}` });
+    row.push(editButton(item, ctx));
     rows.push(row);
-  }
+  } else if (ctx === "p") rows.push([editButton(item, ctx)]);
+  else if (ctx === "e") return { inline_keyboard: [[editButton(item, ctx)], ...(doneButtons(item)?.inline_keyboard ?? [])] };
   const links = doneButtons(item);
   if (links) rows.push(...links.inline_keyboard);
   return { inline_keyboard: rows };
@@ -56,11 +77,15 @@ export function readingKeyboard(item, ctx = "r") {
 /** 每日推播卡：每則一列三顆按鈕，按鈕前加編號對應內文 */
 export function pushKeyboard(items) {
   return {
-    inline_keyboard: items.map((it, i) => [
-      { text: `${i + 1} ✅ 看完了`, callback_data: `rd:${it.id}:d` },
-      { text: `${i + 1} 🫳 放生`, callback_data: `rr:${it.id}:d` },
-      { text: `${i + 1} ⏭ 下次再說`, callback_data: `sk:${it.id}` },
-    ]),
+    inline_keyboard: [
+      ...items.map((it, i) => [
+        { text: `${i + 1} ✅ 看完了`, callback_data: `rd:${it.id}:d` },
+        { text: `${i + 1} 🫳 放生`, callback_data: `rr:${it.id}:d` },
+        { text: `${i + 1} ⏭ 下次再說`, callback_data: `sk:${it.id}` },
+      ]),
+      // 編輯鈕獨立一列，避免每則一列塞 4 顆按鈕
+      items.map((it, i) => editButton(it, "d", `✏️ 編輯 ${i + 1}`)),
+    ],
   };
 }
 
@@ -178,7 +203,9 @@ async function markPushRow(d, cb, itemId, label) {
   const idx = kb.findIndex((row) => row.some(mine));
   if (idx < 0) return;
   const no = String(kb[idx][0]?.text || "").match(/^\d+/)?.[0];
-  const next = kb.map((row, i) => (i === idx ? [{ text: `${no ? no + " " : ""}${label}`, callback_data: "nop" }] : row));
+  const next = kb
+    .map((row, i) => (i === idx ? [{ text: `${no ? no + " " : ""}${label}`, callback_data: "nop" }] : row.filter((b) => b?.callback_data !== `ed:${itemId}:d`)))
+    .filter((row) => row.length);
   await d.tg.editReplyMarkup(cb.message.chat.id, cb.message.message_id, { inline_keyboard: next }).catch(() => {});
 }
 
@@ -304,8 +331,60 @@ async function toggleDepth(item, ctx, cb, env, d, chat, msgId) {
   await syncDepthToNotion(env, d, fresh, next);
 }
 
+/** ed：打開編輯面板。推播卡（d）有多則，改成另外送一張獨立卡（e）來編輯；其餘原地換成面板 */
+async function openEdit(item, ctx, cb, env, d, chat, msgId) {
+  await d.tg.answerCallback(cb.id);
+  if (ctx === "d") return void (await d.tg.sendMessage(chat, formatReading(item), { reply_markup: editKeyboard(item, "e") }));
+  await d.tg.editText(chat, msgId, formatReading(item), editKeyboard(item, ctx)).catch(() => {});
+}
+
+/** ex：不改，返回原卡片 */
+async function closeEdit(item, ctx, cb, env, d, chat, msgId) {
+  await d.tg.answerCallback(cb.id);
+  await d.tg.editText(chat, msgId, formatReading(item), cardKeyboard(item, ctx)).catch(() => {});
+}
+
+const cardKeyboard = (item, ctx) => (ctx === "d" ? editKeyboard(item, "e") : readingKeyboard(item, ctx));
+
+/**
+ * eu：套用一項編輯（v＝dq／dd／i<序>／t<序>）。
+ * 重要度、分類：先 PATCH Notion，成功才改 D1，失敗提示重試；消化方式：改 D1，Notion 有「消化方式」欄位才同步。
+ * 改完回到原卡片並顯示新屬性；記 edited（重要度、分類）或 depth_changed（消化方式），source 依入口。
+ */
+async function applyEdit(item, ctx, v, cb, env, d, chat, msgId) {
+  const source = EDIT_SOURCE[ctx] ?? SOURCE.READ;
+  const kind = v?.[0], idx = Number(v?.slice(1));
+  let fields, prop, name;
+  if (kind === "d") {
+    const next = v === "dd" ? DEPTH.DEEP : DEPTH.QUICK;
+    if (db.depthOf(item) !== next) fields = { depth: next, depth_rubric: db.DEPTH_RUBRIC, ...(next === DEPTH.QUICK ? { in_progress_at: null } : {}) };
+  } else if (kind === "i" && IMP_FIELDS[idx]) {
+    name = IMP_FIELDS[idx]; prop = "重要度";
+    if (item.importance !== name) fields = { importance: name };
+  } else if (kind === "t" && TAGS[idx]) {
+    name = TAGS[idx]; prop = "標籤";
+    if (item.selected_tag !== name) fields = { selected_tag: name };
+  } else return void (await d.tg.answerCallback(cb.id));
+  if (!fields) { await d.tg.answerCallback(cb.id, "沒有變更"); return closeEdit(item, ctx, cb, env, d, chat, msgId); }
+  if (prop) {
+    try {
+      if (item.notion_page_id) await d.setSelect(env, item.notion_page_id, prop, name);
+    } catch (e) {
+      console.error(JSON.stringify({ ev: "edit_error", prop, status: e?.status ?? null }));
+      await d.tg.answerCallback(cb.id, "Notion 沒有更新成功");
+      return void (await d.tg.sendMessage(chat, `修改${prop}時 Notion 沒有回應成功，這筆維持原本的設定，沒有遺失。請稍後再按一次「✏️ 編輯」重試。`));
+    }
+  }
+  await db.update(env.DB, item.id, fields);
+  await logEvent(env, item.id, kind === "d" ? EVENT.DEPTH_CHANGED : EVENT.EDITED, source);
+  const fresh = await db.getItem(env.DB, item.id);
+  await d.tg.answerCallback(cb.id, `已改成${kind === "d" ? db.depthLabel(fields.depth) : name}`);
+  await d.tg.editText(chat, msgId, formatReading(fresh), cardKeyboard(fresh, ctx)).catch(() => {});
+  if (kind === "d") await syncDepthToNotion(env, d, fresh, fields.depth);
+}
+
 /** rt／rl／rx／rv／rd／rr／sk／sb／sd／rb／ip／dv／dt／nop 的分流 */
-export async function handleReadingCallback(kind, arg, arg2, cb, env, d) {
+export async function handleReadingCallback(kind, arg, arg2, cb, env, d, arg3) {
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
   if (!chat || kind === "nop") return void (await d.tg.answerCallback(cb.id));
   if (kind === "rx") {
@@ -349,6 +428,9 @@ export async function handleReadingCallback(kind, arg, arg2, cb, env, d) {
   if (kind === "dv") return openDeep(item, cb, env, d, chat);
   if (kind === "ip") return markInProgress(item, cb, env, d, chat, msgId);
   if (kind === "sd") return snoozeDeep(item, cb, env, d, chat, msgId);
+  if (kind === "ed") return openEdit(item, arg2, cb, env, d, chat, msgId);
+  if (kind === "ex") return closeEdit(item, arg2, cb, env, d, chat, msgId);
+  if (kind === "eu") return applyEdit(item, arg2, arg3, cb, env, d, chat, msgId);
   if (kind === "dt") return toggleDepth(item, arg2, cb, env, d, chat, msgId);
   // sk：只在該則目前的推播卡上有效；只更新 last_pushed_at（排到同級最後），不補推下一則
   if (item.push_message_id !== msgId) return void (await d.tg.answerCallback(cb.id, "這張推播卡已經過期，請用最新的那張"));

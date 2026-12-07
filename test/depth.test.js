@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { handleUpdate } from "../src/handler.js";
 import { runScheduled } from "../src/scheduled.js";
 import { buildDigest } from "../src/digest.js";
-import { normalize, classifyDepth, composeDepthInput, GeminiError, SCHEMA } from "../src/gemini.js";
+import { normalize, classifyDepth, composeDepthInput, GeminiError, SCHEMA, SYS } from "../src/gemini.js";
 import { archiveToNotion, notionDepthSupported } from "../src/notion.js";
 import { keyboard, formatReading } from "../src/telegram.js";
 import { MENU_COMMANDS } from "../src/commands.js";
@@ -268,7 +268,7 @@ describe("/read：快讀／深讀／已放生 三種入口", () => {
     await send(db, d, msg("/read"));
     expect(btns(d.sent[0]).map((b) => [b.text, b.callback_data])).toEqual([["⚡ 快讀 (2)", "rt:q"], ["📖 深讀 (1)", "rt:d"], ["🫳 已放生 (1)", "rx"]]);
   });
-  it("深讀 → 重要度 → 清單只列深讀（進行中標 🚧）→ 點標題的導讀卡有「設為進行中」與切換按鈕", async () => {
+  it("深讀 → 重要度 → 清單只列深讀（進行中標 🚧）→ 點標題的導讀卡有「設為進行中」與編輯按鈕", async () => {
     const { db, d } = setup();
     const dp = add(db, { depth: "深讀", imp: "高", title: "深讀高", prog: "2026-02-01T00:00:00Z" }), dq = add(db, { depth: "深讀", imp: "高", title: "深讀高二" });
     add(db, { depth: "快讀", imp: "高", title: "快讀高" });
@@ -278,7 +278,7 @@ describe("/read：快讀／深讀／已放生 三種入口", () => {
     expect(d.sent[1].text).toContain("🚧 深讀高"); expect(d.sent[1].text).not.toContain("快讀高");
     await send(db, d, cb(`rv:${dq}`));
     const kb = d.sent[2].extra.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
-    expect(kb).toEqual(expect.arrayContaining([`rd:${dq}:r`, `ip:${dq}`, `dt:${dq}:r`, `sb:高:${dq}`]));
+    expect(kb).toEqual(expect.arrayContaining([`rd:${dq}:r`, `ip:${dq}`, `ed:${dq}:r`, `sb:高:${dq}`]));
     expect(dp).toBeGreaterThan(0);
   });
   it("快讀入口行為同現行；舊版 rl:高 callback 仍可用（當作快讀）", async () => {
@@ -309,7 +309,6 @@ describe("/read：快讀／深讀／已放生 三種入口", () => {
     await send(db, d, cb(`dt:${id}:r`, 700));
     expect(row(db, id)).toMatchObject({ depth: "快讀", in_progress_at: null });
     expect(d.edits.at(-1).t).toContain("⚡快讀");
-    expect(d.edits.at(-1).kb.inline_keyboard.flat().find((b) => b.callback_data === `dt:${id}:r`).text).toContain("改成深讀");
     expect(setDepth).toHaveBeenCalledWith(expect.anything(), "pg-x", "快讀");
     expect(events(db, "depth_changed").map((e) => e.source)).toEqual(["read"]);
   });
@@ -333,12 +332,12 @@ describe("/read：快讀／深讀／已放生 三種入口", () => {
   });
 });
 
-describe("/backfill_depth", () => {
+describe("/sort", () => {
   it("不在指令選單／說明；非 owner 無效", async () => {
-    expect(MENU_COMMANDS.some((c) => c.command === "backfill_depth")).toBe(false);
+    expect(MENU_COMMANDS.some((c) => c.command === "sort")).toBe(false);
     const { db, d } = setup({ classifyDepth: vi.fn(async () => ({ depth: "深讀" })) });
     add(db, {});
-    await handleUpdate({ message: { message_id: 1, from: { id: 7 }, chat: { id: 7 }, text: "/backfill_depth" } }, ENV(db), d);
+    await handleUpdate({ message: { message_id: 1, from: { id: 7 }, chat: { id: 7 }, text: "/sort" } }, ENV(db), d);
     expect(d.sent).toHaveLength(0); expect(d.classifyDepth).not.toHaveBeenCalled();
   });
   it("只處理 depth 為空的已歸檔項目、逐則呼叫；回報快讀／深讀各幾則與標題；寫 D1 與 summarize_call", async () => {
@@ -346,51 +345,51 @@ describe("/backfill_depth", () => {
     const { db, d } = setup({ classifyDepth });
     const c1 = add(db, { title: "課程一" }), q1 = add(db, { title: "新聞一" }), q2 = add(db, { title: "新聞二" });
     const has = add(db, { title: "已標", depth: "快讀" }), read = add(db, { title: "已讀", status: "閱讀完畢" });
-    await send(db, d, msg("/backfill_depth"));
+    await send(db, d, msg("/sort"));
     expect(classifyDepth).toHaveBeenCalledTimes(3);
     expect([c1, q1, q2].map((id) => row(db, id).depth)).toEqual(["深讀", "快讀", "快讀"]);
     expect(row(db, read).depth).toBeNull(); expect(row(db, has).depth).toBe("快讀");
     expect(events(db, "summarize_call")).toHaveLength(3);
     const t = d.sent.at(-1).text;
     expect(t).toContain("⚡ 快讀 2 則、📖 深讀 1 則"); expect(t).toContain("課程一"); expect(t).toContain("新聞二");
-    expect(t).toContain("改成快讀／改成深讀");
-    expect(t).not.toContain("還有");
+    expect(t).toContain("✏️ 編輯");
+    expect(t).toContain("全部處理完了");
   });
   it("失敗的保留為空、可重跑；429 就停手不再打", async () => {
     let calls = 0;
     const classifyDepth = vi.fn(async () => { calls++; if (calls === 2) throw new GeminiError("parse"); return { depth: "快讀" }; });
     const { db, d } = setup({ classifyDepth });
     const ids = [add(db, {}), add(db, {}), add(db, {})];
-    await send(db, d, msg("/backfill_depth"));
+    await send(db, d, msg("/sort"));
     expect(ids.map((id) => row(db, id).depth)).toEqual(["快讀", null, "快讀"]);
     expect(d.sent.at(-1).text).toContain("判斷失敗 1 則");
     d.classifyDepth.mockImplementation(async () => ({ depth: "深讀" }));
-    await send(db, d, msg("/backfill_depth"));
+    await send(db, d, msg("/sort"));
     expect(row(db, ids[1]).depth).toBe("深讀"); expect(d.classifyDepth).toHaveBeenCalledTimes(4);
     // 429
     const lim = vi.fn(async () => { throw Object.assign(new GeminiError("http", 429)); });
     const s2 = setup({ classifyDepth: lim });
     add(s2.db, {}); add(s2.db, {});
-    await send(s2.db, s2.d, msg("/backfill_depth"));
+    await send(s2.db, s2.d, msg("/sort"));
     expect(lim).toHaveBeenCalledTimes(1);
   });
   it("單次上限：超過 12 則只處理前 12 則，並提示再執行一次", async () => {
     const classifyDepth = vi.fn(async () => ({ depth: "快讀" }));
     const { db, d } = setup({ classifyDepth });
     for (let i = 0; i < 15; i++) add(db, {});
-    await send(db, d, msg("/backfill_depth"));
+    await send(db, d, msg("/sort"));
     expect(classifyDepth).toHaveBeenCalledTimes(12);
-    expect(d.sent.at(-1).text).toContain("還有 3 則沒補標");
-    await send(db, d, msg("/backfill_depth"));
+    expect(d.sent.at(-1).text).toContain("還剩 3 則，需要再打一次 /sort");
+    await send(db, d, msg("/sort"));
     expect(classifyDepth).toHaveBeenCalledTimes(15);
-    await send(db, d, msg("/backfill_depth"));
+    await send(db, d, msg("/sort"));
     expect(d.sent.at(-1).text).toContain("沒有需要補標");
   });
   it("Notion 有欄位時一併寫入（欄位檢查只做一次）", async () => {
     const supported = vi.fn(async () => true), setDepth = vi.fn(async () => {});
     const { db, d } = setup({ classifyDepth: async () => ({ depth: "深讀" }), depthSupported: supported, setDepth });
     add(db, { page: "p1" }); add(db, { page: "p2" });
-    await send(db, d, msg("/backfill_depth"));
+    await send(db, d, msg("/sort"));
     expect(supported).toHaveBeenCalledTimes(1); expect(setDepth).toHaveBeenCalledTimes(2);
   });
 });
@@ -424,5 +423,188 @@ describe("週日彙整", () => {
   it("沒有深讀時：進行中顯示無", async () => {
     const t = await buildDigest(makeDb());
     expect(t).toContain("進行中：無"); expect(t).toContain("待讀 0 則");
+  });
+});
+
+describe("判斷準則（SYS 與補標提示詞一致）", () => {
+  const PHRASES = ["還要再花 5 分鐘以上看原文或動手做", "資源清單", "快讀：知道有這個資源就算消化", "具體操作步驟", "課堂筆記", "拿不準 → 快讀"];
+  it("主摘要與補標兩處都含新準則，且沒有舊的「5 項以上步驟清單」規則", async () => {
+    let sys2;
+    vi.stubGlobal("fetch", vi.fn(async (_u, init) => { sys2 = JSON.parse(init.body).systemInstruction.parts[0].text; return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: '{"depth":"快讀"}' }] } }] }) }; }));
+    await classifyDepth({}, {}, { sleep: async () => {} });
+    for (const p of PHRASES) { expect(SYS).toContain(p); expect(sys2).toContain(p); }
+    expect(SYS).not.toContain("5 項以上"); expect(sys2).not.toContain("5 項以上");
+  });
+});
+
+describe("/sort all", () => {
+  const evt = (db, id, type) => db.raw.prepare("INSERT INTO events (user_id,item_id,type,source,created_at) VALUES (42,?,?,'manual',?)").run(id, type, new Date().toISOString());
+  it("重判舊準則的全部已歸檔項目、跳過手動改過（depth_changed／edited）的；一般 /sort 只管 depth 為空", async () => {
+    const classifyDepth = vi.fn(async (_e, it) => ({ depth: it.title.startsWith("課") ? "深讀" : "快讀" }));
+    const { db, d } = setup({ classifyDepth });
+    const a = add(db, { title: "課程A", depth: "快讀" }), b = add(db, { title: "新聞B", depth: "深讀", prog: "2026-02-01T00:00:00Z" });
+    const m1 = add(db, { title: "手動改深度", depth: "快讀" }), m2 = add(db, { title: "手動改分類", depth: "快讀" }), nul = add(db, { title: "課程空" });
+    evt(db, m1, "depth_changed"); evt(db, m2, "edited");
+    await send(db, d, msg("/sort"));
+    expect(classifyDepth).toHaveBeenCalledTimes(1);
+    expect(row(db, nul).depth).toBe("深讀"); expect(row(db, a).depth).toBe("快讀");
+    classifyDepth.mockClear();
+    await send(db, d, msg("/sort all"));
+    expect(classifyDepth.mock.calls.map((c) => c[1].title).sort()).toEqual(["新聞B", "課程A"]);
+    expect(row(db, a).depth).toBe("深讀"); expect(row(db, b)).toMatchObject({ depth: "快讀", in_progress_at: null });
+    expect(row(db, m1).depth).toBe("快讀"); expect(row(db, m2).depth).toBe("快讀"); // 沒被動到
+    expect(row(db, a).depth_rubric).toBe(dbm.DEPTH_RUBRIC);
+    const t = d.sent.at(-1).text;
+    expect(t).toContain("跳過") ; expect(t).toContain("2 則你手動改過"); expect(t).toContain("原快讀"); expect(t).toContain("全部處理完了");
+    // 已判過就不會再判
+    classifyDepth.mockClear();
+    await send(db, d, msg("/sort all"));
+    expect(classifyDepth).not.toHaveBeenCalled();
+  });
+  it("單次最多 12 則，完成訊息說還剩幾則、需再打 /sort all；續打處理剩下的", async () => {
+    const classifyDepth = vi.fn(async () => ({ depth: "快讀" }));
+    const { db, d } = setup({ classifyDepth });
+    for (let i = 0; i < 14; i++) add(db, { depth: "深讀" });
+    await send(db, d, msg("/sort all"));
+    expect(classifyDepth).toHaveBeenCalledTimes(12);
+    expect(d.sent.at(-1).text).toContain("還剩 2 則，需要再打一次 /sort all");
+    await send(db, d, msg("/sort all"));
+    expect(classifyDepth).toHaveBeenCalledTimes(14);
+    expect(d.sent.at(-1).text).toContain("全部處理完了");
+  });
+  it("失敗的維持原狀、下次還會重判", async () => {
+    let n2 = 0;
+    const classifyDepth = vi.fn(async () => { if (++n2 === 1) throw new GeminiError("parse"); return { depth: "深讀" }; });
+    const { db, d } = setup({ classifyDepth });
+    const x = add(db, { depth: "快讀" }), y = add(db, { depth: "快讀" });
+    await send(db, d, msg("/sort all"));
+    expect(row(db, x).depth).toBe("快讀"); expect(row(db, x).depth_rubric).toBeNull(); expect(row(db, y).depth).toBe("深讀");
+    expect(d.sent.at(-1).text).toContain("判斷失敗 1 則"); expect(d.sent.at(-1).text).toContain("還剩 1 則");
+    await send(db, d, msg("/sort all"));
+    expect(row(db, x).depth).toBe("深讀");
+  });
+  it("改判結果同步 Notion（有欄位時）；結果沒變就不寫", async () => {
+    const setDepth = vi.fn(async () => {});
+    const { db, d } = setup({ classifyDepth: async () => ({ depth: "深讀" }), depthSupported: async () => true, setDepth });
+    add(db, { depth: "快讀", page: "p1" }); add(db, { depth: "深讀", page: "p2" });
+    await send(db, d, msg("/sort all"));
+    expect(setDepth.mock.calls.map((c) => c[1])).toEqual(["p1"]);
+  });
+  it("新摘要寫入的項目已是目前準則版本，/sort all 不會重判", async () => {
+    const { db, d } = setup({ summarize: async () => R({ depth: "深讀" }), classifyDepth: vi.fn(async () => ({ depth: "快讀" })) });
+    await send(db, d, msg("看這個 https://example.com/z"));
+    const id = db.raw.prepare("SELECT id FROM items").get().id;
+    await send(db, d, cb(`t:${id}:0`, 101)); await send(db, d, cb(`p:${id}:高`, 101));
+    await send(db, d, msg("/sort all"));
+    expect(d.classifyDepth).not.toHaveBeenCalled();
+  });
+});
+
+describe("單篇編輯（✏️ 編輯）", () => {
+  const press = (db, d, data, mid = 700) => send(db, d, cb(data, mid));
+  it("/read 導讀卡與深讀推播卡有編輯鈕；每日推播卡底部一列編輯鈕", async () => {
+    const { db, d } = setup();
+    const id = add(db, { depth: "深讀" });
+    await press(db, d, `rv:${id}`);
+    expect(btns(d.sent[0]).some((b) => b.callback_data === `ed:${id}:r`)).toBe(true);
+    await press(db, d, `dv:${id}`);
+    expect(btns(d.sent[1]).some((b) => b.callback_data === `ed:${id}:p`)).toBe(true);
+    const q = add(db, { depth: "快讀" });
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    const kb = d.sent.at(-1).extra.reply_markup.inline_keyboard;
+    expect(kb.at(-1).map((b) => b.callback_data)).toEqual([`ed:${q}:d`]);
+  });
+  it("打開面板（原地）：消化方式、重要度、5 類分類、返回；目前值打 ✅", async () => {
+    const { db, d } = setup();
+    const id = add(db, { depth: "深讀", imp: "高" });
+    await press(db, d, `ed:${id}:r`);
+    const kb = d.edits.at(-1).kb.inline_keyboard;
+    expect(kb[0].map((b) => b.text)).toEqual(["⚡ 快讀", "✅ 📖 深讀"]);
+    expect(kb[1].map((b) => b.text)).toEqual(["✅ 重要度 高", "重要度 中", "重要度 低"]);
+    expect(kb.slice(2, 5).flat()).toHaveLength(5);
+    expect(kb.flat().filter((b) => b.callback_data.startsWith("eu:")).every((b) => b.callback_data.length <= 64)).toBe(true);
+    expect(kb.at(-1)[0].callback_data).toBe(`ex:${id}:r`);
+    expect(d.sent).toHaveLength(0);
+  });
+  it("改重要度：先 PATCH Notion（欄位名「重要度」），成功才改 D1；記 edited(read)；回到原卡片顯示新值", async () => {
+    const setSelect = vi.fn(async () => {});
+    const { db, d } = setup({ setSelect });
+    const id = add(db, { imp: "低", page: "pg-1" });
+    await press(db, d, `eu:${id}:r:i0`);
+    expect(setSelect).toHaveBeenCalledWith(expect.anything(), "pg-1", "重要度", "高");
+    expect(row(db, id).importance).toBe("高");
+    expect(events(db, "edited").map((e) => [e.item_id, e.source])).toEqual([[id, "read"]]);
+    expect(d.edits.at(-1).t).toContain("高"); expect(d.edits.at(-1).kb.inline_keyboard[0].some((b) => b.callback_data === `rd:${id}:r`)).toBe(true);
+    expect(d.edits.at(-1).kb.inline_keyboard.flat().some((b) => b.callback_data === `sb:高:${id}`)).toBe(true);
+  });
+  it("改分類：PATCH「標籤」；Notion 失敗 → D1 不變、不記事件、提示重試", async () => {
+    const setSelect = vi.fn(async () => { throw Object.assign(new Error("x"), { status: 500 }); });
+    const { db, d } = setup({ setSelect });
+    const id = add(db, { page: "pg-2" });
+    await press(db, d, `eu:${id}:p:t3`);
+    expect(setSelect).toHaveBeenCalledWith(expect.anything(), "pg-2", "標籤", "課程學習");
+    expect(row(db, id).selected_tag).toBe("AI 新聞");
+    expect(events(db, "edited")).toHaveLength(0);
+    expect(d.answers.at(-1)).toContain("Notion 沒有更新成功"); expect(d.sent.at(-1).text).toContain("請稍後再按一次");
+    setSelect.mockImplementation(async () => {});
+    await press(db, d, `eu:${id}:p:t3`);
+    expect(row(db, id).selected_tag).toBe("課程學習");
+    expect(events(db, "edited")[0].source).toBe("deep");
+  });
+  it("改消化方式：D1 先改；Notion 有欄位才同步，失敗不影響；切成快讀清掉進行中；記 depth_changed", async () => {
+    const setDepth = vi.fn(async () => { throw new Error("x"); });
+    const { db, d } = setup({ depthSupported: async () => true, setDepth });
+    const id = add(db, { depth: "深讀", prog: "2026-02-01T00:00:00Z", page: "pg-3" });
+    await press(db, d, `eu:${id}:r:dq`);
+    expect(row(db, id)).toMatchObject({ depth: "快讀", in_progress_at: null });
+    expect(setDepth).toHaveBeenCalledWith(expect.anything(), "pg-3", "快讀");
+    expect(events(db, "depth_changed").map((e) => e.source)).toEqual(["read"]);
+    const { db: db2, d: d2 } = setup({ depthSupported: async () => false, setDepth: vi.fn() });
+    const id2 = add(db2, { depth: "快讀" });
+    await press(db2, d2, `eu:${id2}:r:dd`);
+    expect(row(db2, id2).depth).toBe("深讀"); expect(d2.setDepth).not.toHaveBeenCalled();
+  });
+  it("沒有 Notion 頁面的項目只改 D1；值沒變就不動、不記事件", async () => {
+    const setSelect = vi.fn();
+    const { db, d } = setup({ setSelect });
+    const id = add(db, { imp: "中" }); db.raw.prepare("UPDATE items SET notion_page_id=NULL WHERE id=?").run(id);
+    await press(db, d, `eu:${id}:r:i1`);
+    expect(setSelect).not.toHaveBeenCalled(); expect(events(db, "edited")).toHaveLength(0);
+    await press(db, d, `eu:${id}:r:i2`);
+    expect(row(db, id).importance).toBe("低"); expect(setSelect).not.toHaveBeenCalled(); expect(events(db, "edited")).toHaveLength(1);
+  });
+  it("返回：不改資料、回到原卡片", async () => {
+    const { db, d } = setup();
+    const id = add(db, { imp: "中" });
+    await press(db, d, `ex:${id}:r`);
+    expect(d.edits.at(-1).kb.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`rd:${id}:r`, `rr:${id}:r`, `sb:中:${id}`]);
+    expect(events(db, "edited")).toHaveLength(0);
+  });
+  it("每日推播卡按編輯：另送一張獨立卡（不動推播卡）；編輯後回到獨立卡、記 edited(daily)", async () => {
+    const setSelect = vi.fn(async () => {});
+    const { db, d } = setup({ setSelect });
+    const id = add(db, { imp: "中", depth: "快讀" });
+    await press(db, d, `ed:${id}:d`, 800);
+    expect(d.sent).toHaveLength(1); expect(d.edits).toHaveLength(0);
+    expect(btns(d.sent[0]).some((b) => b.callback_data === `eu:${id}:e:i0`)).toBe(true);
+    await press(db, d, `eu:${id}:e:i0`, 801);
+    expect(events(db, "edited")[0].source).toBe("daily");
+    expect(d.edits.at(-1).kb.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`ed:${id}:e`]);
+    expect(d.edits.at(-1).t).toContain("高");
+  });
+  it("推播卡某則按過按鈕後，該則的編輯鈕一併移除；已歸檔以外的項目不能編輯", async () => {
+    const { db, d } = setup();
+    d.marks = []; d.tg.editReplyMarkup = async (c, m, kb) => d.marks.push(kb);
+    const a = add(db, { depth: "快讀" }), b = add(db, { depth: "快讀" });
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    const kb0 = d.sent.at(-1).extra.reply_markup;
+    const push = { callback_query: { id: "c", from: { id: 42 }, data: `sk:${a}`, message: { message_id: 101, chat: { id: 42 }, reply_markup: kb0 } } };
+    await send(db, d, push);
+    const after = d.marks.at(-1).inline_keyboard;
+    expect(after.flat().some((x) => x.callback_data === `ed:${a}:d`)).toBe(false);
+    expect(after.flat().some((x) => x.callback_data === `ed:${b}:d`)).toBe(true);
+    const done = add(db, { status: "閱讀完畢" });
+    await press(db, d, `ed:${done}:r`);
+    expect(d.answers.at(-1)).toContain("讀完");
   });
 });

@@ -53,7 +53,7 @@ describe("排序與推播", () => {
     expect(t).not.toContain(row(db, low2).title);
     expect(t).not.toContain("指令：");
     const kb = d.sent[0].extra.reply_markup.inline_keyboard;
-    expect(kb.map((r) => r.map((b) => b.callback_data))).toEqual([hi, mid, low].map((id) => [`rd:${id}:d`, `rr:${id}:d`, `sk:${id}`]));
+    expect(kb.map((r) => r.map((b) => b.callback_data))).toEqual([...[hi, mid, low].map((id) => [`rd:${id}:d`, `rr:${id}:d`, `sk:${id}`]), [hi, mid, low].map((id) => `ed:${id}:d`)]);
     expect(kb[0].map((b) => b.text)).toEqual(["1 ✅ 看完了", "1 🫳 放生", "1 ⏭ 下次再說"]);
     for (const id of [hi, mid, low]) { expect(row(db, id).last_pushed_at).toBeTruthy(); expect(row(db, id).push_message_id).toBe(101); }
     expect(row(db, low2).push_message_id).toBeNull();
@@ -64,7 +64,7 @@ describe("排序與推播", () => {
     add(db); add(db);
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
     expect(d.sent[0].text).toContain("今天的 2 則快讀收藏");
-    expect(d.sent[0].extra.reply_markup.inline_keyboard).toHaveLength(2);
+    expect(d.sent[0].extra.reply_markup.inline_keyboard).toHaveLength(3); // 2 則各一列＋編輯列
   });
   it("新推播讓舊推播卡失效", async () => {
     const { db, d } = setup();
