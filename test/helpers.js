@@ -1,10 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 /** 以 node:sqlite 模擬 D1 的 prepare/bind/run/first/all */
 export function makeDb() {
   const sqlite = new DatabaseSync(":memory:");
-  for (const f of ["0001_init.sql", "0002_v2.sql", "0003_cancel_links.sql", "0004_reading.sql"]) sqlite.exec(readFileSync(new URL("../migrations/" + f, import.meta.url), "utf8"));
+  const dir = new URL("../migrations/", import.meta.url);
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) sqlite.exec(readFileSync(new URL(f, dir), "utf8"));
   return {
     prepare(sql) {
       let args = [];
