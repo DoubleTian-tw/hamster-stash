@@ -105,6 +105,8 @@ describe("文案模組掃描：鐵則", () => {
       expect(HELP).toContain(c.help);
     }
     expect(HELP.startsWith(COPY.persona.helpOpen)).toBe(true);
+    // /help、/start、選單說明不提 Notion（目前只有 owner 使用）
+    for (const t of [HELP, COPY.persona.start, COPY.persona.helpOpen, COPY.msg.helpTips, ...COMMANDS.flatMap((c) => [c.menu, c.help])]) expect(t).not.toContain("Notion");
   });
 });
 

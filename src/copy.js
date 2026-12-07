@@ -161,7 +161,7 @@ const buttons = {
 const commands = [
   { command: "pending", menu: "查看待確認的收藏", help: "查看待確認的收藏，可直接點選收藏或重新摘要" },
   { command: "save", usage: "內容", menu: "補內容或存純文字", help: "補內容給待補的收藏，或存成新收藏" },
-  { command: "remove", menu: "移除待確認的項目", help: "移除待確認或未摘要的項目（已歸檔的請到 Notion 刪除）" },
+  { command: "remove", menu: "移除待確認的項目", help: "移除待確認或未摘要的項目" },
   { command: "read", menu: "閱讀收藏", help: "選重要度挑一則來讀，或救回放生的收藏；每天 08:00 也會推 3 則" },
   { command: "weekly", menu: "查看每週彙整", help: "手動查看每週彙整" },
   { command: "help", menu: "使用說明", help: "顯示這份說明" },
@@ -171,7 +171,7 @@ const commands = [
 
 const msg = {
   hint: (commandLine) => `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${commandLine}`,
-  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，點標籤與重要度後歸檔到 Notion\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖",
+  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，點標籤與重要度後歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖",
   unknownCommand: "不認識這個指令。",
   moved: "已移到下方（請用最新的那張卡）",
   safe: { 已歸檔: "這筆已經歸檔了", 已取消: "這筆已取消收藏", 閱讀完畢: "這筆已經讀完了", 已放生: "這筆已經放生了" },
