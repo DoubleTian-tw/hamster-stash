@@ -1,6 +1,8 @@
 import { applyNotionStates, NOTION_STATUS, STATUS } from "./db.js";
 
 const LIMIT = 2000;
+// NOTION_API_BASE 僅供本機 wrangler dev 指向假伺服器走流程；正式環境不設定
+const api = (env) => env.NOTION_API_BASE || "https://api.notion.com";
 const rtChunks = (s) => {
   s = String(s ?? "");
   const out = [];
@@ -42,6 +44,27 @@ export function buildChildren(item) {
   return blocks.slice(0, 100);
 }
 
+/** Notion 資料庫的「消化方式」select 欄位名稱；資料庫沒有這個欄位時一律略過，不改 Notion 結構 */
+export const NOTION_DEPTH_PROP = "消化方式";
+
+/** 資料庫已有「消化方式」select 欄位才回 true；查不到或失敗一律視為沒有（不擋主流程） */
+export async function notionDepthSupported(env) {
+  try {
+    const res = await notionFetch(env, `${api(env)}/v1/data_sources/${env.NOTION_DATA_SOURCE_ID}`, "GET");
+    if (!res.ok) return false;
+    const j = await res.json();
+    return j?.properties?.[NOTION_DEPTH_PROP]?.type === "select";
+  } catch {
+    return false;
+  }
+}
+
+/** 更新頁面的「消化方式」（呼叫端須先確認欄位存在） */
+export async function setNotionDepth(env, pageId, depth) {
+  const res = await notionFetch(env, `${api(env)}/v1/pages/${pageId}`, "PATCH", { properties: { [NOTION_DEPTH_PROP]: { select: { name: depth } } } });
+  if (!res.ok) await notionFail(env, res);
+}
+
 export async function archiveToNotion(env, item) {
   const props = {
     標題: { title: rtChunks(itemTitle(item)).slice(0, 1) },
@@ -53,7 +76,8 @@ export async function archiveToNotion(env, item) {
     平台: { select: { name: item.platform || "其他" } },
   };
   if (item.url) props.連結 = { url: item.url };
-  const res = await fetch("https://api.notion.com/v1/pages", {
+  if (item.depth && (await notionDepthSupported(env))) props[NOTION_DEPTH_PROP] = { select: { name: item.depth } };
+  const res = await fetch(`${api(env)}/v1/pages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${env.NOTION_TOKEN}`, "Notion-Version": "2026-12-01", "content-type": "application/json" },
     body: JSON.stringify({ parent: { type: "data_source_id", data_source_id: env.NOTION_DATA_SOURCE_ID }, properties: props, children: buildChildren(item) }),
@@ -75,7 +99,7 @@ const notionFetch = (env, url, method, body) =>
   fetch(url, {
     method,
     headers: { Authorization: `Bearer ${env.NOTION_TOKEN}`, "Notion-Version": "2026-12-01", "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(15000),
   });
 
@@ -83,7 +107,7 @@ const notionFetch = (env, url, method, body) =>
 export async function setNotionStatus(env, pageId, d1Status) {
   const name = NOTION_STATUS[d1Status];
   if (!name) throw Object.assign(new Error("unsupported status"), { status: 0 });
-  const res = await notionFetch(env, `https://api.notion.com/v1/pages/${pageId}`, "PATCH", { properties: { 狀態: { select: { name } } } });
+  const res = await notionFetch(env, `${api(env)}/v1/pages/${pageId}`, "PATCH", { properties: { 狀態: { select: { name } } } });
   if (!res.ok) await notionFail(env, res);
 }
 
@@ -98,7 +122,7 @@ async function queryIdsByStatus(env, name) {
   do {
     const body = { page_size: 100, filter: { property: "狀態", select: { equals: name } } };
     if (cursor) body.start_cursor = cursor;
-    const res = await notionFetch(env, `https://api.notion.com/v1/data_sources/${env.NOTION_DATA_SOURCE_ID}/query`, "POST", body);
+    const res = await notionFetch(env, `${api(env)}/v1/data_sources/${env.NOTION_DATA_SOURCE_ID}/query`, "POST", body);
     if (!res.ok) await notionFail(env, res);
     const j = await res.json();
     if (!Array.isArray(j.results)) throw Object.assign(new Error("notion bad response"), { status: res.status });

@@ -1,4 +1,5 @@
 import { MENU_COMMANDS } from "./commands.js";
+import { DEPTH, depthOf, depthLabel } from "./db.js";
 
 export const TG_LIMIT = 4096;
 
@@ -20,7 +21,7 @@ export function createTelegram(env) {
   }
   return {
     sendMessage: (chat_id, text, extra = {}) => call("sendMessage", { chat_id, text: clip(text), link_preview_options: { is_disabled: true }, ...extra }),
-    editText: (chat_id, message_id, text) => call("editMessageText", { chat_id, message_id, text: clip(text), link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: [] } }),
+    editText: (chat_id, message_id, text, reply_markup = { inline_keyboard: [] }) => call("editMessageText", { chat_id, message_id, text: clip(text), link_preview_options: { is_disabled: true }, reply_markup }),
     setMyCommands: () => call("setMyCommands", { commands: MENU_COMMANDS, scope: { type: "default" } }),
     editReplyMarkup: (chat_id, message_id, reply_markup) => call("editMessageReplyMarkup", { chat_id, message_id, reply_markup }),
     answerCallback: (id, text) => call("answerCallbackQuery", { callback_query_id: id, text }),
@@ -60,6 +61,10 @@ export function keyboard(item, allTags, expanded = false) {
     rows.push([{ text: "其他標籤…", callback_data: `more:${item.id}` }]);
   }
   rows.push(IMPORTANCE.map((p) => ({ text: mark(item.importance === p, `重要度 ${p}`), callback_data: `p:${item.id}:${p}` })));
+  // 消化方式：Gemini 已預選，一顆按鈕切換；不是必按步驟
+  const cur = depthOf(item);
+  const other = cur === DEPTH.DEEP ? DEPTH.QUICK : DEPTH.DEEP;
+  rows.push([{ text: `消化方式：${depthLabel(cur)}（點此改${other}）`, callback_data: `dp:${item.id}` }]);
   rows.push([{ text: "🗑 不收藏", callback_data: `rm:${item.id}` }]);
   return { inline_keyboard: rows };
 }
@@ -78,7 +83,7 @@ export function formatSummary(item, r) {
   const kp = parseArr(item.key_points).slice(0, 3);
   if (kp.length) lines.push("", ...kp.map((p) => `• ${p}`));
   if (r?.needsScreenshot) lines.push("", "內容看起來不完整。請優先貼上原文文字（長按複製後用 /save 貼上，或回覆這則訊息），複製不到再傳截圖。");
-  lines.push("", "請選擇標籤與重要度（兩個都選好才會歸檔）：");
+  lines.push("", `消化方式已預選「${depthLabel(depthOf(item))}」，不對可按下方按鈕切換。`, "請選擇標籤與重要度（兩個都選好才會歸檔）：");
   return lines.join("\n");
 }
 
@@ -96,7 +101,7 @@ export function pendingMenu(pid, items) {
 /** 導讀卡（每日推播與 /read 共用）：全部重點、清單、注意事項都來自 D1。超過 4096 字截斷並指向 Notion。 */
 export function formatReading(item) {
   const kp = parseArr(item.key_points), li = parseArr(item.list_items), ca = parseArr(item.cautions);
-  const lines = [`📖 ${item.title || "未命名收藏"}`, `${item.selected_tag || "其他"}｜${item.importance || "—"}｜${item.platform || "其他"}`];
+  const lines = [`📖 ${item.title || "未命名收藏"}`, `${item.selected_tag || "其他"}｜${item.importance || "—"}｜${item.platform || "其他"}｜${depthLabel(depthOf(item))}${item.in_progress_at ? "｜🚧 進行中" : ""}`];
   if (item.is_truncated) lines.push("", "⚠️ 原文被截斷，可能不完整");
   if (item.one_liner || item.summary) lines.push("", item.one_liner || item.summary);
   if (kp.length) lines.push("", "重點", ...kp.map((p) => `• ${p}`));

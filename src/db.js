@@ -1,8 +1,16 @@
 export const STATUS = { PENDING: "待確認", DONE: "已歸檔", UNSUMMARIZED: "未摘要", CANCELLED: "已取消", READ: "閱讀完畢", RELEASED: "已放生" };
 /** D1 狀態 → Notion「狀態」select 值（只有歸檔後的三種會寫進 Notion） */
 export const NOTION_STATUS = { [STATUS.DONE]: "已歸檔", [STATUS.READ]: "閱讀完畢", [STATUS.RELEASED]: "放生" };
-export const EVENT = { SAVED: "saved", ARCHIVED: "archived", PUSHED: "pushed", DONE: "done", RELEASED: "released", SNOOZED: "snoozed", REVIVED: "revived", SUMMARIZE: "summarize_call" };
-export const SOURCE = { DAILY: "daily", READ: "read", WEEKLY: "weekly", MANUAL: "manual" };
+export const EVENT = { SAVED: "saved", ARCHIVED: "archived", PUSHED: "pushed", DONE: "done", RELEASED: "released", SNOOZED: "snoozed", REVIVED: "revived", SUMMARIZE: "summarize_call", PICKED: "picked", DEPTH_CHANGED: "depth_changed" };
+export const SOURCE = { DAILY: "daily", READ: "read", WEEKLY: "weekly", MANUAL: "manual", DEEP: "deep" };
+/** 消化方式：快讀（看摘要就夠）／深讀（要找時間看原文或動手做）。NULL（尚未補標）視同快讀 */
+export const DEPTH = { QUICK: "快讀", DEEP: "深讀" };
+export const DEPTH_ICON = { [DEPTH.QUICK]: "⚡", [DEPTH.DEEP]: "📖" };
+export const isDepth = (v) => v === DEPTH.QUICK || v === DEPTH.DEEP;
+export const depthOf = (item) => (item?.depth === DEPTH.DEEP ? DEPTH.DEEP : DEPTH.QUICK);
+export const depthLabel = (d) => `${DEPTH_ICON[d] || ""}${d}`;
+export const MAX_IN_PROGRESS = 2;
+const DEPTH_SQL = { [DEPTH.QUICK]: "COALESCE(depth,'快讀')='快讀'", [DEPTH.DEEP]: "depth='深讀'" };
 const J = (v) => JSON.stringify(v ?? []);
 
 export async function createItem(db, { chat_id, message_id, idx = 0, url, original_url, url_norm, platform, raw_text }) {
@@ -20,8 +28,8 @@ export const findByBotMessage = (db, chat_id, mid) => db.prepare("SELECT * FROM 
 
 export async function setResult(db, id, r) {
   await db
-    .prepare("UPDATE items SET title=?, one_liner=?, summary=?, key_points=?, list_items=?, cautions=?, is_truncated=?, candidate_tags=?, status=?, awaiting_screenshot=?, selected_tag=NULL, importance=NULL WHERE id=?")
-    .bind(r.title, r.one_liner, r.one_liner, J(r.key_points), J(r.list_items), J(r.cautions), r.is_truncated ? 1 : 0, JSON.stringify(r.tags), STATUS.PENDING, r.needsScreenshot ? 1 : 0, id)
+    .prepare("UPDATE items SET title=?, one_liner=?, summary=?, key_points=?, list_items=?, cautions=?, is_truncated=?, candidate_tags=?, status=?, awaiting_screenshot=?, selected_tag=NULL, importance=NULL, depth=? WHERE id=?")
+    .bind(r.title, r.one_liner, r.one_liner, J(r.key_points), J(r.list_items), J(r.cautions), r.is_truncated ? 1 : 0, JSON.stringify(r.tags), STATUS.PENDING, r.needsScreenshot ? 1 : 0, isDepth(r.depth) ? r.depth : DEPTH.QUICK, id)
     .run();
 }
 
@@ -86,9 +94,9 @@ export const countOpen = async (db) =>
 // ---- 閱讀（待閱讀＝已歸檔） ----
 const IMP_RANK = "CASE importance WHEN '高' THEN 0 WHEN '中' THEN 1 WHEN '低' THEN 2 ELSE 3 END";
 
-/** 要推的待閱讀：重要度 高→中→低，同級最久沒推過（沒推過最優先），再依收藏時間最早 */
+/** 每日要推的快讀：重要度 高→中→低，同級最久沒推過（沒推過最優先），再依收藏時間最早（depth 為 NULL 視同快讀） */
 export const nextToReadList = async (db, limit = 3) =>
-  (await db.prepare(`SELECT * FROM items WHERE status=? ORDER BY ${IMP_RANK}, COALESCE(last_pushed_at,''), created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
+  (await db.prepare(`SELECT * FROM items WHERE status=? AND ${DEPTH_SQL[DEPTH.QUICK]} ORDER BY ${IMP_RANK}, COALESCE(last_pushed_at,''), created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
 export const nextToRead = async (db) => (await nextToReadList(db, 1))[0] ?? null;
 
 /** 新推播前，讓所有舊推播卡失效 */
@@ -98,15 +106,60 @@ export const clearPushCards = (db) => db.prepare("UPDATE items SET push_message_
 export const listReleased = async (db, limit = 5) =>
   (await db.prepare("SELECT i.*, (SELECT MAX(created_at) FROM events e WHERE e.item_id=i.id AND e.type='released') AS released_at FROM items i WHERE i.status=? ORDER BY released_at IS NULL, released_at DESC, i.id DESC LIMIT ?").bind(STATUS.RELEASED, limit).all()).results;
 
-export const listUnreadByImportance = async (db, level, limit = 5) =>
-  (await db.prepare("SELECT * FROM items WHERE status=? AND importance=? ORDER BY created_at, id LIMIT ?").bind(STATUS.DONE, level, limit).all()).results;
+export const listUnreadByImportance = async (db, level, limit = 5, depth = DEPTH.QUICK) =>
+  (await db.prepare(`SELECT * FROM items WHERE status=? AND importance=? AND ${DEPTH_SQL[depth]} ORDER BY created_at, id LIMIT ?`).bind(STATUS.DONE, level, limit).all()).results;
 
-/** { 高: n, 中: n, 低: n }（只算三級） */
-export async function countUnreadByImportance(db) {
-  const rows = (await db.prepare("SELECT importance, COUNT(*) AS n FROM items WHERE status=? GROUP BY importance").bind(STATUS.DONE).all()).results;
+/** { 高: n, 中: n, 低: n }（只算三級；指定消化方式） */
+export async function countUnreadByImportance(db, depth = DEPTH.QUICK) {
+  const rows = (await db.prepare(`SELECT importance, COUNT(*) AS n FROM items WHERE status=? AND ${DEPTH_SQL[depth]} GROUP BY importance`).bind(STATUS.DONE).all()).results;
   const out = { 高: 0, 中: 0, 低: 0 };
   for (const r of rows) if (r.importance in out) out[r.importance] = r.n;
   return out;
+}
+
+export const countUnreadByDepth = async (db, depth) =>
+  (await db.prepare(`SELECT COUNT(*) AS n FROM items WHERE status=? AND ${DEPTH_SQL[depth]}`).bind(STATUS.DONE).first()).n;
+
+// ---- 深讀 ----
+/** 進行中的深讀（最多 2 則），挑選時間早→晚 */
+export const listInProgress = async (db, limit = MAX_IN_PROGRESS) =>
+  (await db.prepare("SELECT * FROM items WHERE status=? AND in_progress_at IS NOT NULL ORDER BY in_progress_at, id LIMIT ?").bind(STATUS.DONE, limit).all()).results;
+export const countInProgress = async (db) =>
+  (await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status=? AND in_progress_at IS NOT NULL").bind(STATUS.DONE).first()).n;
+/** 深讀候選（不含進行中）：重要度高→收藏最早 */
+export const listDeepCandidates = async (db, limit = 5) =>
+  (await db.prepare(`SELECT * FROM items WHERE status=? AND depth='深讀' AND in_progress_at IS NULL ORDER BY ${IMP_RANK}, created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
+/** 還沒補標消化方式的已歸檔項目（/backfill_depth 用），舊→新 */
+export const listUnlabeledDepth = async (db) =>
+  (await db.prepare("SELECT * FROM items WHERE status=? AND depth IS NULL ORDER BY id").bind(STATUS.DONE).all()).results;
+
+// ---- 週彙整用：依消化方式統計 ----
+/** { 快讀: { type: n }, 深讀: { type: n } }（created_at >= sinceIso；depth 為 NULL 視同快讀） */
+export async function countEventsByDepthSince(db, sinceIso) {
+  const rows = (await db.prepare("SELECT COALESCE(i.depth,'快讀') AS d, e.type AS type, COUNT(*) AS n FROM events e JOIN items i ON i.id=e.item_id WHERE e.created_at>=? GROUP BY d, e.type").bind(sinceIso).all()).results;
+  const out = { [DEPTH.QUICK]: {}, [DEPTH.DEEP]: {} };
+  for (const r of rows) (out[r.d] ||= {})[r.type] = r.n;
+  return out;
+}
+
+/**
+ * 深讀時段：近 7 天 source=deep 的 picked 事件，依台灣日期分組（每個排程時段各占一天）。
+ * 時段「有下文」＝該時段挑中的每個項目，之後都有 done 或 released 事件。
+ */
+export async function deepSessionStats(db, sinceIso, dayOf) {
+  const picks = (await db.prepare("SELECT item_id, created_at FROM events WHERE type=? AND source=? AND created_at>=? AND item_id IS NOT NULL ORDER BY created_at").bind(EVENT.PICKED, SOURCE.DEEP, sinceIso).all()).results;
+  if (!picks.length) return { sessions: 0, followed: 0 };
+  const ids = [...new Set(picks.map((p) => p.item_id))];
+  const fu = (await db.prepare(`SELECT item_id, created_at FROM events WHERE type IN (?,?) AND item_id IN (${ids.map(() => "?").join(",")})`).bind(EVENT.DONE, EVENT.RELEASED, ...ids).all()).results;
+  const days = new Map();
+  for (const p of picks) {
+    const k = dayOf(new Date(p.created_at));
+    if (!days.has(k)) days.set(k, []);
+    days.get(k).push(p);
+  }
+  let followed = 0;
+  for (const list of days.values()) if (list.every((p) => fu.some((f) => f.item_id === p.item_id && f.created_at >= p.created_at))) followed++;
+  return { sessions: days.size, followed };
 }
 
 const normId = (v) => String(v ?? "").replace(/-/g, "").toLowerCase();
@@ -133,7 +186,7 @@ export async function applyNotionStates(db, notionStates, { now = new Date().toI
   for (const r of rows) {
     const ns = valid.get(normId(r.notion_page_id));
     if (!ns || ns === r.status) continue;
-    await update(db, r.id, { status: ns, read_at: ns === STATUS.READ ? now : null });
+    await update(db, r.id, { status: ns, read_at: ns === STATUS.READ ? now : null, ...(ns === STATUS.DONE ? {} : { in_progress_at: null }) });
     if (r.status === STATUS.CANCELLED) { out.restored++; continue; }
     const type = ns === STATUS.READ ? EVENT.DONE : ns === STATUS.RELEASED ? EVENT.RELEASED : EVENT.REVIVED;
     out[ns === STATUS.READ ? "read" : ns === STATUS.RELEASED ? "released" : "unread"]++;

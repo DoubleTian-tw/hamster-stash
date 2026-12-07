@@ -18,12 +18,13 @@
 - **標籤（`TAGS` in `src/gemini.js`，5 類）**：`AI 新聞`、`技術文章`、`工具與開源`、`課程學習`、`其他`
 - **重要度（`IMPORTANCE` in `src/telegram.js`，3 級）**：`高`、`中`、`低`
 - **平台（`platformOf` in `src/fetcher.js`，4 類）**：`Threads`、`IG`、`FB`、`其他`（依網址網域判斷；不存作者）
-- **事件類型（`EVENT` in `src/db.js`）**：`saved`（新收藏或重新收藏已取消的連結）、`archived`（寫入 Notion 成功）、`pushed`（每日推播送出，每則一筆）、`done`（看完）、`released`（放生）、`snoozed`（下次再說）、`revived`（從已放生／閱讀完畢回到已歸檔）、`summarize_call`（每次呼叫 Gemini 前記一筆，含失敗）
-- **事件來源（`SOURCE` in `src/db.js`）**：`daily`（每日推播卡）、`read`（`/read` 卡與已放生清單）、`manual`（使用者在聊天中收藏／歸檔／觸發摘要，或在 Notion 手動改狀態後經同步偵測）、`weekly`（保留給週彙整互動，第一批尚未使用）
+- **消化方式（`DEPTH` in `src/db.js`）**：`快讀`（看摘要就夠）、`深讀`（要找時間看原文或動手做）；`items.depth` 為 NULL（既有項目尚未補標）視同快讀。
+- **事件類型（`EVENT` in `src/db.js`）**：`saved`（新收藏或重新收藏已取消的連結）、`archived`（寫入 Notion 成功）、`pushed`（每日推播送出，每則一筆）、`done`（看完）、`released`（放生）、`snoozed`（下次再說）、`revived`（從已放生／閱讀完畢回到已歸檔）、`summarize_call`（每次呼叫 Gemini 前記一筆，含失敗；`/backfill_depth` 每則也記一筆）、`picked`（深讀挑成進行中）、`depth_changed`（切換消化方式）
+- **事件來源（`SOURCE` in `src/db.js`）**：`daily`（每日推播卡）、`read`（`/read` 卡與已放生清單）、`manual`（使用者在聊天中收藏／歸檔／觸發摘要，或在 Notion 手動改狀態後經同步偵測）、`weekly`（保留給週彙整互動，尚未使用）、`deep`（深讀時段的卡片與按鈕）
 
 ---
 
-## 2. D1 資料表結構（目前生效至 `0005_events.sql`）
+## 2. D1 資料表結構（目前生效至 `0006_depth.sql`）
 
 ### 2.1 `items`（收藏主表）
 | 欄位 | 型別 | 預設／約束 | 用途 |
@@ -55,6 +56,8 @@
 | `last_pushed_at` | TEXT | | 最近一次每日推播或「下次再說」的 ISO 時間（排序用） |
 | `read_at` | TEXT | | 標記閱讀完畢的 ISO 時間（放生或回到已歸檔時清空） |
 | `push_message_id` | INTEGER | | 所屬的最新一張每日推播卡 Telegram message ID（一張卡對應最多 3 則；新推播前全部清空，按過按鈕的該則也清空） |
+| `depth` | TEXT | | 消化方式（`快讀`／`深讀`）；Gemini 摘要時判斷，使用者可切換；NULL＝尚未補標，視同快讀（`0006`） |
+| `in_progress_at` | TEXT | | 深讀「進行中」的挑選時間；NULL＝沒在進行中，最多同時 2 則；看完、放生、切成快讀或 Notion 同步離開已歸檔時清空（`0006`） |
 | `created_at` | TEXT | NOT NULL | 建立時間（ISO 8601 UTC） |
 
 - **索引**：`idx_items_status_created (status, created_at)`、`idx_items_url_norm (url_norm)`、`idx_items_bot_message (chat_id, bot_message_id)`。
@@ -81,7 +84,7 @@
 | `created_at` | TEXT | NOT NULL | 事件時間（ISO 8601 UTC） |
 
 - **索引**：`idx_events_type_created (type, created_at)`、`idx_events_item (item_id)`。
-- **用途**：週彙整「有下文率」（近 7 天 `done`＋`released` ÷ 近 7 天新增則數）與「待讀量比上週增減」（新增 − `done` − `released` ＋ `revived`）；`/read` 已放生清單依最近 `released` 事件排序；`summarize_call` 供估算 Gemini 免費層用量。
+- **用途**：週彙整「快讀有下文率」（近 7 天快讀項目的 `done`＋`released` ÷ 近 7 天新增快讀則數）、深讀時段統計（`picked`＋`source=deep` 依台灣日期分組）與「待讀量比上週增減」（新增 − `done` − `released` ＋ `revived`）；`/read` 已放生清單依最近 `released` 事件排序；`summarize_call` 供估算 Gemini 免費層用量。
 - Notion 同步造成的狀態變更記 `source=manual`；`已取消` 經同步還原屬修正誤判，不記事件。
 
 ---
@@ -100,6 +103,7 @@
 | `狀態` | select | `已歸檔`／`閱讀完畢`／`放生` | 歸檔寫 `已歸檔`；點「看完了」PATCH 為 `閱讀完畢`；點「放生」PATCH 為 `放生`；救回 PATCH 回 `已歸檔`。「放生」選項於第一次寫入時由 Notion 自動新增（需 Integration 有資料庫寫入權限，否則請手動新增此選項） |
 | `日期` | date | 歸檔當天 | `Asia/Taipei`（`YYYY-MM-DD`） |
 | `平台` | select | `platform` | `Threads`／`IG`／`FB`／`其他` |
+| `消化方式` | select（選填） | `depth` | `快讀`／`深讀`。**只有資料庫已有此欄位才寫入**（歸檔、切換、補標時；以 `GET data_sources/{id}` 檢查欄位存在且型別為 select），沒有就略過；Bot 不建立欄位 |
 
 - **頁面內文區塊順序（單頁上限 100 blocks）**：
   1. 若 `is_truncated = 1`：段落 `⚠️ 原文被截斷，可能不完整`

@@ -13,7 +13,9 @@ function add(db, o = {}) {
   n++;
   db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,original_url,title,one_liner,key_points,list_items,cautions,selected_tag,importance,platform,status,notion_page_id,created_at,last_pushed_at) VALUES (42,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     .run(n, "k" + n, o.url ?? `https://x.y/${n}`, o.url ?? `https://x.y/${n}`, o.title ?? `標題${n}`, "一句話", JSON.stringify(o.kp ?? ["p1", "p2", "p3", "p4"]), JSON.stringify(o.li ?? []), JSON.stringify(o.ca ?? []), "AI 新聞", o.imp ?? "中", "IG", o.status ?? "已歸檔", o.page ?? `aaaa${n}-bbbb`, o.at ?? `2026-01-0${(n % 9) + 1}T00:00:00Z`, o.pushed ?? null);
-  return db.raw.prepare("SELECT id FROM items WHERE src_key=?").get("k" + n).id;
+  const id = db.raw.prepare("SELECT id FROM items WHERE src_key=?").get("k" + n).id;
+  if (o.depth !== undefined || o.prog) db.raw.prepare("UPDATE items SET depth=?, in_progress_at=? WHERE id=?").run(o.depth ?? null, o.prog ?? null, id);
+  return id;
 }
 const events = (db) => db.raw.prepare("SELECT * FROM events ORDER BY id").all();
 const pushCb = (data, mid, reply_markup) => ({ callback_query: { id: "c1", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 }, reply_markup } } });
@@ -45,7 +47,7 @@ describe("排序與推播", () => {
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
     const t = d.sent[0].text;
-    expect(t).toContain("今天的 3 則收藏");
+    expect(t).toContain("今天的 3 則快讀收藏");
     expect(t.indexOf(row(db, hi).title)).toBeLessThan(t.indexOf(row(db, mid).title));
     expect(t.indexOf(row(db, mid).title)).toBeLessThan(t.indexOf(row(db, low).title));
     expect(t).not.toContain(row(db, low2).title);
@@ -61,7 +63,7 @@ describe("排序與推播", () => {
     const { db, d } = setup();
     add(db); add(db);
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
-    expect(d.sent[0].text).toContain("今天的 2 則收藏");
+    expect(d.sent[0].text).toContain("今天的 2 則快讀收藏");
     expect(d.sent[0].extra.reply_markup.inline_keyboard).toHaveLength(2);
   });
   it("新推播讓舊推播卡失效", async () => {
@@ -103,7 +105,7 @@ describe("導讀卡", () => {
     const long = (i) => ({ id: i, title: `T${i}`, one_liner: "長".repeat(3000), key_points: JSON.stringify(["k".repeat(2000)]), original_url: `https://u.v/${i}` });
     const t = formatPush([long(1), long(2), long(3)]);
     expect(t.length).toBeLessThanOrEqual(4096);
-    for (const i of [1, 2, 3]) { expect(t).toContain(`${i}. 📖 T${i}`); expect(t).toContain(`https://u.v/${i}`); }
+    for (const i of [1, 2, 3]) { expect(t).toContain(`${i}. ⚡ T${i}`); expect(t).toContain(`https://u.v/${i}`); }
   });
   it("超過 4096 字截斷並附 Notion 提示，連結保留", () => {
     const t = formatReading({ title: "T", key_points: JSON.stringify(Array(200).fill("很長的重點".repeat(10))), list_items: "[]", cautions: "[]", original_url: "https://u.v/x" });
@@ -301,16 +303,18 @@ describe("/read", () => {
     const ids = []; for (let i = 0; i < 7; i++) ids.push(add(db, { imp: "高", title: `H${i}`, at: `2026-01-0${7 - i}T00:00:00Z` }));
     add(db, { imp: "低" }); add(db, { imp: "中", status: "閱讀完畢" });
     await handleUpdate(msg("/read"), ENV(db), d);
-    expect(d.sent[0].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["高 (7)", "中 (0)", "低 (1)"]);
+    expect(d.sent[0].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["⚡ 快讀 (8)", "📖 深讀 (0)"]);
     expect(d.sent[0].extra.reply_markup.inline_keyboard[1].map((b) => b.text)).toEqual(["🫳 已放生 (0)"]);
-    await handleUpdate(cb("rl:高"), ENV(db), d);
-    const list = d.sent[1];
+    await handleUpdate(cb("rt:q"), ENV(db), d);
+    expect(d.sent[1].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["高 (7)", "中 (0)", "低 (1)"]);
+    await handleUpdate(cb("rl:q:高"), ENV(db), d);
+    const list = d.sent[2];
     expect(list.extra.reply_markup.inline_keyboard).toHaveLength(5);
     expect(list.text).toContain("還有 2 筆");
     expect(list.text.indexOf("H6")).toBeLessThan(list.text.indexOf("H5")); // 最早（i=6 日期最早）在前
     await handleUpdate(cb(list.extra.reply_markup.inline_keyboard[0][0].callback_data), ENV(db), d);
-    expect(d.sent[2].text).toContain("📖 H6");
-    expect(d.sent[2].extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`rd:${ids[6]}:r`, `rr:${ids[6]}:r`, `sb:高:${ids[6]}`]);
+    expect(d.sent[3].text).toContain("📖 H6");
+    expect(d.sent[3].extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`rd:${ids[6]}:r`, `rr:${ids[6]}:r`, `sb:高:${ids[6]}`]);
   });
 });
 
@@ -462,7 +466,7 @@ describe("Notion 狀態同步", () => {
     d.sync = vi.fn(async () => { throw Object.assign(new Error("x"), { status: 500 }); });
     await handleUpdate(msg("/read"), ENV(db), d);
     expect(d.sync).toHaveBeenCalled();
-    expect(d.sent[0].extra.reply_markup.inline_keyboard[0][0].text).toBe("高 (1)");
+    expect(d.sent[0].extra.reply_markup.inline_keyboard[0][0].text).toBe("⚡ 快讀 (1)");
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
     expect(d.sent).toHaveLength(2);
     expect(row(db, id).status).toBe("已歸檔");

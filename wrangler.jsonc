@@ -2,8 +2,9 @@
   "name": "hamster-stash",
   "main": "src/index.js",
   "compatibility_date": "2025-01-01",
-  // cron 以 UTC 計：每日 00:00 UTC = 台灣 08:00（推一則待閱讀）；週日 01:00 UTC = 台灣週日 09:00（彙整）
-  "triggers": { "crons": ["0 0 * * *", "0 1 * * SUN"] },
+  // cron 以 UTC 計：每日 00:00 UTC = 台灣 08:00（推 3 則快讀）；週日 01:00 UTC = 台灣週日 09:00（彙整）；
+  // 深讀時段：週二、週四 12:30 UTC = 台灣 20:30，週六 02:00 UTC = 台灣 10:00（免費方案每帳號 cron 上限 5 個，本專案占 4 個）
+  "triggers": { "crons": ["0 0 * * *", "0 1 * * SUN", "30 12 * * TUE,THU", "0 2 * * SAT"] },
   "d1_databases": [
     {
       "binding": "DB",

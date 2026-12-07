@@ -1,14 +1,14 @@
 import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
-import { summarize, friendlyGeminiError, TAGS } from "./gemini.js";
+import { summarize, classifyDepth, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip } from "./telegram.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
-import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle } from "./notion.js";
+import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
-import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent } from "./reading.js";
+import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent, syncDepthToNotion } from "./reading.js";
 export { notionUrlOf } from "./reading.js";
 
-const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB) });
+const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth });
 
 const MAX_LINKS = 3;
 export const HINT = `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${COMMAND_LINE}`;
@@ -179,6 +179,7 @@ async function handleMessage(msg, env, d) {
       return void (await d.tg.sendMessage(chat, body, { reply_markup: { inline_keyboard: kb } }));
     }
     if (name === "read") return handleReadCommand(env, d, chat);
+    if (name === "backfill_depth") return backfillDepth(env, d, chat); // 只有 owner 能用（handleUpdate 已擋其他人），不列在選單
     if (name === "weekly") { // 與週日 cron 同一個彙整函式，只推訊息（先同步 Notion 狀態）
       await safeSync(env, d);
       return pushDigest(env, d.tg, env.DB, chat);
@@ -211,7 +212,51 @@ async function handleMessage(msg, env, d) {
   await d.tg.sendMessage(chat, HINT);
 }
 
+/** 一次最多處理幾則、以及開始新一則前最多已用幾毫秒（waitUntil 背景工作約 30 秒上限；沒做完的保留為空，重跑即可） */
+export const BACKFILL_MAX = 12;
+export const BACKFILL_BUDGET_MS = 18000;
+
+/**
+ * /backfill_depth：為 depth 為空的「已歸檔」項目逐則呼叫 Gemini 判斷一次（失敗者保留為空，可重跑），
+ * 完成後列出快讀／深讀各幾則與標題。遵守 Gemini 現有逾時與重試規則；不改 Notion 以外的任何狀態。
+ */
+async function backfillDepth(env, d, chat) {
+  const todo = await db.listUnlabeledDepth(env.DB);
+  if (!todo.length) return void (await d.tg.sendMessage(chat, "沒有需要補標的項目（已歸檔的收藏都已有消化方式）。"));
+  const batch = todo.slice(0, BACKFILL_MAX);
+  await d.tg.sendMessage(chat, `開始為 ${batch.length} 則已歸檔收藏判斷消化方式（共 ${todo.length} 則待補），請稍候…`);
+  const supported = d.depthSupported ? await d.depthSupported(env).catch(() => false) : false;
+  const quick = [], deep = [], failed = [];
+  const t0 = Date.now();
+  let processed = 0;
+  for (const item of batch) {
+    if (processed && Date.now() - t0 > BACKFILL_BUDGET_MS) break;
+    processed++;
+    try {
+      await logEvent(env, item.id, db.EVENT.SUMMARIZE, db.SOURCE.MANUAL);
+      const { depth } = await d.classifyDepth(env, item);
+      await db.update(env.DB, item.id, { depth });
+      (depth === db.DEPTH.DEEP ? deep : quick).push(item);
+      await syncDepthToNotion(env, d, item, depth, supported);
+    } catch (e) {
+      failed.push(item);
+      if (e?.status === 429 || e?.status === 402) break; // 額度用完就別再打了
+    }
+  }
+  const left = todo.length - quick.length - deep.length;
+  const list = (arr) => arr.map((it, i) => `${i + 1}. ${itemTitle(it)}`).join("\n");
+  const lines = [`消化方式補標完成：⚡ 快讀 ${quick.length} 則、📖 深讀 ${deep.length} 則`];
+  if (deep.length) lines.push("", `📖 深讀（${deep.length}）`, list(deep));
+  if (quick.length) lines.push("", `⚡ 快讀（${quick.length}）`, list(quick));
+  if (failed.length) lines.push("", `判斷失敗 ${failed.length} 則，保留為空（沒有遺失）。`);
+  if (left > 0) lines.push("", `還有 ${left} 則沒補標，請再執行一次 /backfill_depth。`);
+  lines.push("", "判斷不準的話，用 /read 展開那則，按「改成快讀／改成深讀」修正。");
+  await d.tg.sendMessage(chat, clip(lines.join("\n")));
+}
+
 async function archive(env, d, item, chat) {
+  // 舊的待確認項目（上線前建立）沒有消化方式：視同快讀，歸檔時一併補上
+  if (!db.isDepth(item.depth)) { item.depth = db.DEPTH.QUICK; await db.update(env.DB, item.id, { depth: item.depth }); }
   const res = await d.archive(env, item).then((r) => r, () => null);
   if (!res) {
     await d.tg.sendMessage(chat, "寫入 Notion 失敗了（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次標籤或重要度按鈕重試。");
@@ -221,7 +266,7 @@ async function archive(env, d, item, chat) {
   const fields = { status: db.STATUS.DONE, notion_page_id: page.id, notion_url: page.url || `https://www.notion.so/${String(page.id).replace(/-/g, "")}` };
   await db.update(env.DB, item.id, fields);
   await logEvent(env, item.id, db.EVENT.ARCHIVED, db.SOURCE.MANUAL);
-  await d.tg.sendMessage(chat, `✅ 已歸檔到 Notion\n標籤：${item.selected_tag}　重要度：${item.importance}`, { reply_markup: doneButtons({ ...item, ...fields }) });
+  await d.tg.sendMessage(chat, `✅ 已歸檔到 Notion\n標籤：${item.selected_tag}　重要度：${item.importance}　消化方式：${db.depthLabel(item.depth)}`, { reply_markup: doneButtons({ ...item, ...fields }) });
 }
 
 async function handleMenuCallback(kind, pid, arg, cb, env, d) {
@@ -304,7 +349,7 @@ async function handleCallback(cb, env, d) {
     return void (await d.tg.sendMessage(cb.message.chat.id, HELP));
   }
   if (["s", "sn", "sc"].includes(kind)) return handleMenuCallback(kind, a, b, cb, env, d);
-  if (["rl", "rx", "rv", "rd", "rr", "sk", "sb", "rb", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d);
+  if (["rt", "rl", "rx", "rv", "rd", "rr", "sk", "sb", "sd", "rb", "ip", "dv", "dt", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d);
   if (["pc", "rs"].includes(kind)) return handlePendingCallback(kind, a, cb, env, d);
   if (["rm", "rmy", "rmn"].includes(kind)) return handleRemoveCallback(kind, a, cb, env, d);
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
@@ -320,6 +365,15 @@ async function handleCallback(cb, env, d) {
   if (kind === "more") {
     await d.tg.editReplyMarkup(chat, msgId, keyboard(item, TAGS, true));
     return void (await d.tg.answerCallback(cb.id));
+  }
+  if (kind === "dp") {
+    // 切換消化方式（不是必按步驟）；不影響已選的標籤與重要度
+    const next = db.depthOf(item) === db.DEPTH.DEEP ? db.DEPTH.QUICK : db.DEPTH.DEEP;
+    item.depth = next;
+    await db.update(env.DB, item.id, { depth: next });
+    await logEvent(env, item.id, db.EVENT.DEPTH_CHANGED, db.SOURCE.MANUAL);
+    await d.tg.editReplyMarkup(chat, msgId, keyboard(item, TAGS)).catch(() => {});
+    return void (await d.tg.answerCallback(cb.id, `已改成${db.depthLabel(next)}`));
   }
   if (kind === "t" && TAGS[Number(b)]) item.selected_tag = TAGS[Number(b)];
   else if (kind === "p" && IMPORTANCE.includes(b)) item.importance = b;
