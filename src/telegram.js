@@ -1,5 +1,8 @@
 import { MENU_COMMANDS } from "./commands.js";
 import { DEPTH, depthOf, depthLabel } from "./db.js";
+import { COPY } from "./copy.js";
+
+const { buttons: B, msg: M } = COPY;
 
 export const TG_LIMIT = 4096;
 
@@ -58,14 +61,14 @@ export function keyboard(item, allTags, expanded = false) {
     const shown = [...JSON.parse(item.candidate_tags || "[]")];
     if (item.selected_tag && !shown.includes(item.selected_tag)) shown.push(item.selected_tag);
     rows.push(shown.map(tagBtn));
-    rows.push([{ text: "其他標籤…", callback_data: `more:${item.id}` }]);
+    rows.push([{ text: B.moreTags, callback_data: `more:${item.id}` }]);
   }
-  rows.push(IMPORTANCE.map((p) => ({ text: mark(item.importance === p, `重要度 ${p}`), callback_data: `p:${item.id}:${p}` })));
+  rows.push(IMPORTANCE.map((p) => ({ text: mark(item.importance === p, B.importance(p)), callback_data: `p:${item.id}:${p}` })));
   // 消化方式：Gemini 已預選，一顆按鈕切換；不是必按步驟
   const cur = depthOf(item);
   const other = cur === DEPTH.DEEP ? DEPTH.QUICK : DEPTH.DEEP;
-  rows.push([{ text: `消化方式：${depthLabel(cur)}（點此改${other}）`, callback_data: `dp:${item.id}` }]);
-  rows.push([{ text: "🗑 不收藏", callback_data: `rm:${item.id}` }]);
+  rows.push([{ text: B.depthToggle(depthLabel(cur), depthLabel(other)), callback_data: `dp:${item.id}` }]);
+  rows.push([{ text: B.noSave, callback_data: `rm:${item.id}` }]);
   return { inline_keyboard: rows };
 }
 
@@ -73,43 +76,44 @@ const parseArr = (v) => { try { const a = JSON.parse(v); return Array.isArray(a)
 
 /** 回覆內容：標題、one_liner、前 3 條重點；被截斷加警示。其餘歸檔後在 Notion 看。 */
 export const linkOf = (item) => item.original_url || item.url || null;
-export const linkText = (item) => linkOf(item) || "（無連結）";
+export const linkText = (item) => linkOf(item) || M.noLink;
 
-export function formatSummary(item, r) {
-  const lines = [];
+/** opener：剛收藏的確認卡開場（人設括號動作在最前面；/pending 重送不帶） */
+export function formatSummary(item, r, opener) {
+  const lines = opener ? [opener, ""] : [];
   if (linkOf(item)) lines.push(`🔗 ${linkOf(item)}`, "");
-  if (item.is_truncated) lines.push("⚠️ 原文被截斷，可能不完整", "");
+  if (item.is_truncated) lines.push(M.summaryTruncated, "");
   lines.push(`📌 ${item.title}`, "", item.one_liner || item.summary || "");
   const kp = parseArr(item.key_points).slice(0, 3);
   if (kp.length) lines.push("", ...kp.map((p) => `• ${p}`));
-  if (r?.needsScreenshot) lines.push("", "內容看起來不完整。請優先貼上原文文字（長按複製後用 /save 貼上，或回覆這則訊息），複製不到再傳截圖。");
-  lines.push("", `消化方式已預選「${depthLabel(depthOf(item))}」，不對可按下方按鈕切換。`, "請選擇標籤與重要度（兩個都選好才會歸檔）：");
+  if (r?.needsScreenshot) lines.push("", M.summaryIncomplete);
+  lines.push("", M.summaryDepth(depthLabel(depthOf(item))), M.summaryChoose);
   return lines.join("\n");
 }
 
 export function pendingMenuText(items) {
-  if (!items.length) return "這段內容要放到哪一則？\n（目前沒有待補內容的項目，可存成新收藏）";
-  return clip("這段內容要放到哪一則？\n" + items.map((it, i) => `${i + 1}. ${it.title || "未命名"}\n   ${linkText(it)}`).join("\n"));
+  if (!items.length) return `${M.pendingMenuAsk}\n${M.pendingMenuNone}`;
+  return clip(`${M.pendingMenuAsk}\n` + items.map((it, i) => `${i + 1}. ${it.title || M.untitled}\n   ${linkText(it)}`).join("\n"));
 }
 
 export function pendingMenu(pid, items) {
-  const rows = items.map((it) => [{ text: String(it.title || it.url || "未命名").slice(0, 20), callback_data: `s:${pid}:${it.id}` }]);
-  rows.push([{ text: "存成新收藏", callback_data: `sn:${pid}` }, { text: "取消", callback_data: `sc:${pid}` }]);
+  const rows = items.map((it) => [{ text: String(it.title || it.url || M.untitled).slice(0, 20), callback_data: `s:${pid}:${it.id}` }]);
+  rows.push([{ text: B.saveAsNew, callback_data: `sn:${pid}` }, { text: B.cancel, callback_data: `sc:${pid}` }]);
   return { inline_keyboard: rows };
 }
 
 /** 導讀卡（每日推播與 /read 共用）：全部重點、清單、注意事項都來自 D1。超過 4096 字截斷並指向 Notion。 */
 export function formatReading(item) {
   const kp = parseArr(item.key_points), li = parseArr(item.list_items), ca = parseArr(item.cautions);
-  const lines = [`📖 ${item.title || "未命名收藏"}`, `${item.selected_tag || "其他"}｜${item.importance || "—"}｜${item.platform || "其他"}｜${depthLabel(depthOf(item))}${item.in_progress_at ? "｜🚧 進行中" : ""}`];
-  if (item.is_truncated) lines.push("", "⚠️ 原文被截斷，可能不完整");
+  const lines = [`📖 ${item.title || M.untitledItem}`, `${item.selected_tag || "其他"}｜${item.importance || "—"}｜${item.platform || "其他"}｜${depthLabel(depthOf(item))}${item.in_progress_at ? `｜${M.inProgress}` : ""}`];
+  if (item.is_truncated) lines.push("", M.summaryTruncated);
   if (item.one_liner || item.summary) lines.push("", item.one_liner || item.summary);
-  if (kp.length) lines.push("", "重點", ...kp.map((p) => `• ${p}`));
-  if (li.length) lines.push("", "清單／步驟", ...li.map((x, i) => `${i + 1}. ${x}`));
-  if (ca.length) lines.push("", "注意事項", ...ca.map((x) => `• ${x}`));
+  if (kp.length) lines.push("", M.readingKeyPoints, ...kp.map((p) => `• ${p}`));
+  if (li.length) lines.push("", M.readingList, ...li.map((x, i) => `${i + 1}. ${x}`));
+  if (ca.length) lines.push("", M.readingCautions, ...ca.map((x) => `• ${x}`));
   const link = linkOf(item) ? `\n\n🔗 ${linkOf(item)}` : "";
   const body = lines.join("\n");
   if (body.length + link.length <= TG_LIMIT) return body + link;
-  const note = "\n\n（內容過長已截斷，完整內容請在 Notion 看）";
+  const note = `\n\n${M.readingTooLong}`;
   return clip(body, TG_LIMIT - note.length - link.length) + note + link;
 }

@@ -89,7 +89,8 @@ describe("digest", () => {
   const add = (db, o) => db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,title,selected_tag,importance,status,created_at) VALUES (1,?,'k'||?,?,?,?,?,?,?)").run(o.m, o.m, o.url ?? null, o.title, o.tag ?? "其他", o.imp ?? null, o.status, o.at ?? new Date().toISOString());
   it("無項目", async () => {
     const t = await buildDigest(makeDb());
-    expect(t.startsWith("本週沒有新收藏。")).toBe(true);
+    expect(t).toMatch(/^（[^）]{2,6}）/);
+    expect(t).not.toContain("0 則");
     expect(t.endsWith("指令：/pending /save /remove /read /weekly /help")).toBe(true);
   });
   it("待確認筆數＋依重要度排序、排除舊的", async () => {

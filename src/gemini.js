@@ -1,3 +1,4 @@
+import { COPY } from "./copy.js";
 export const MODEL = "gemini-3.5-flash-lite";
 export const TAGS = ["AI 新聞", "技術文章", "工具與開源", "課程學習", "其他"];
 export const DEPTHS = ["快讀", "深讀"];
@@ -46,11 +47,9 @@ export class GeminiError extends Error {
 
 export function friendlyGeminiError(e) {
   const k = e?.status;
-  if (k === 429) return "AI 摘要服務今天的免費額度或速率用完了，請稍後再試。";
-  if (k === 503) return "AI 摘要服務目前忙線中，請稍後再試。";
-  if (k === 402) return "AI 摘要服務額度不足（需要付費方案），請檢查帳號。";
-  if (e?.kind === "timeout") return "AI 摘要服務逾時沒有回應。";
-  return "AI 摘要服務回傳了無法解析的結果。";
+  if (k === 429) return COPY.persona.quota;
+  if (k === 402) return COPY.msg.geminiPayment;
+  return COPY.persona.glitch; // 503、逾時、解析失敗：都是「這次沒整理成」，請稍後再丟一次
 }
 
 /** 摘要與補標共用同一組呼叫、逾時與重試規則，只差 schema／system／解析 */

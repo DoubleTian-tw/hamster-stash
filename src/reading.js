@@ -2,6 +2,9 @@ import * as db from "./db.js";
 import { formatReading, clip, TG_LIMIT } from "./telegram.js";
 import { itemTitle, describeNotionError } from "./notion.js";
 import { TAGS } from "./gemini.js";
+import { COPY, feedbackRead, feedbackRelease, feedbackSnooze, dayDone, dailyOpen, deepOpen } from "./copy.js";
+
+const { buttons: B, msg: M } = COPY;
 
 const LEVELS = ["高", "中", "低"];
 export const DAILY_COUNT = 3;
@@ -27,12 +30,12 @@ export const linkOf = (item) => item.original_url || item.url || null;
 export function doneButtons(item) {
   const row = [];
   const n = notionUrlOf(item);
-  if (n) row.push({ text: "在 Notion 開啟", url: n });
-  if (linkOf(item)) row.push({ text: "原始貼文", url: linkOf(item) });
+  if (n) row.push({ text: B.notion, url: n });
+  if (linkOf(item)) row.push({ text: B.original, url: linkOf(item) });
   return row.length ? { inline_keyboard: [row] } : undefined;
 }
 
-const editButton = (item, ctx, text = "✏️ 編輯") => ({ text, callback_data: `ed:${item.id}:${ctx}` });
+const editButton = (item, ctx, text = B.edit) => ({ text, callback_data: `ed:${item.id}:${ctx}` });
 
 /** 編輯來源 → 事件 source。d＝每日推播卡、e＝從推播卡展開的獨立編輯卡（同屬每日）、p＝深讀時段、r＝/read */
 const EDIT_SOURCE = { d: SOURCE.DAILY, e: SOURCE.DAILY, p: SOURCE.DEEP, r: SOURCE.READ };
@@ -47,7 +50,7 @@ function decState(code) {
   if (!m) return null;
   return { depth: m[1] === "d" ? DEPTH.DEEP : DEPTH.QUICK, importance: m[2] === "x" ? null : LEVELS[Number(m[2])], tag: m[3] === "x" ? null : TAGS[Number(m[3])] };
 }
-const LABEL = { importance: (v) => `重要度 ${v}`, tag: (v) => v, depth: (v) => db.depthLabel(v) };
+const LABEL = { importance: (v) => M.editImportance(v), tag: (v) => v, depth: (v) => db.depthLabel(v) };
 
 /** 暫存的選擇與目前存的值不同的項目 */
 function diffState(item, st) {
@@ -62,10 +65,10 @@ export function editKeyboard(item, ctx, st = stateOfItem(item)) {
   const pick = (patch) => `eu:${item.id}:${ctx}:${encState({ ...st, ...patch })}`;
   const rows = [
     [DEPTH.QUICK, DEPTH.DEEP].map((v) => ({ text: mark(st.depth === v, db.depthLabel(v)), callback_data: pick({ depth: v }) })),
-    LEVELS.map((l) => ({ text: mark(st.importance === l, `重要度 ${l}`), callback_data: pick({ importance: l }) })),
+    LEVELS.map((l) => ({ text: mark(st.importance === l, B.importance(l)), callback_data: pick({ importance: l }) })),
   ];
   for (let i = 0; i < TAGS.length; i += 2) rows.push(TAGS.slice(i, i + 2).map((t) => ({ text: mark(st.tag === t, t), callback_data: pick({ tag: t }) })));
-  rows.push([{ text: "💾 儲存", callback_data: `ev:${item.id}:${ctx}:${encState(st)}` }, { text: "取消", callback_data: `ex:${item.id}:${ctx}` }]);
+  rows.push([{ text: B.save, callback_data: `ev:${item.id}:${ctx}:${encState(st)}` }, { text: B.cancel, callback_data: `ex:${item.id}:${ctx}` }]);
   return { inline_keyboard: rows };
 }
 
@@ -73,7 +76,7 @@ export function editKeyboard(item, ctx, st = stateOfItem(item)) {
 function editText(item, st) {
   const diff = diffState(item, st);
   const keys = Object.keys(diff);
-  const note = keys.length ? `✏️ 編輯中（尚未儲存）：${keys.map((k) => `${LABEL[k](diff[k])}`).join("、")}` : "✏️ 編輯中：選好後按「💾 儲存」才會寫入";
+  const note = keys.length ? M.editPending(keys.map((k) => `${LABEL[k](diff[k])}`).join("、")) : M.editHint;
   return clip(`${formatReading(item)}\n\n${note}`);
 }
 
@@ -83,13 +86,13 @@ function editText(item, st) {
  */
 export function readingKeyboard(item, ctx = "r") {
   const rows = [[
-    { text: "✅ 看完了", callback_data: `rd:${item.id}:${ctx}` },
-    { text: "🫳 放生", callback_data: `rr:${item.id}:${ctx}` },
-    { text: "⏭ 下次再說", callback_data: ctx === "p" ? `sd:${item.id}` : `sb:${item.importance}:${item.id}` },
+    { text: B.read, callback_data: `rd:${item.id}:${ctx}` },
+    { text: B.release, callback_data: `rr:${item.id}:${ctx}` },
+    { text: B.snooze, callback_data: ctx === "p" ? `sd:${item.id}` : `sb:${item.importance}:${item.id}` },
   ]];
   if (ctx === "r") {
     const row = [];
-    if (db.depthOf(item) === DEPTH.DEEP && !item.in_progress_at) row.push({ text: "📌 設為進行中", callback_data: `ip:${item.id}` });
+    if (db.depthOf(item) === DEPTH.DEEP && !item.in_progress_at) row.push({ text: B.setInProgress, callback_data: `ip:${item.id}` });
     row.push(editButton(item, ctx));
     rows.push(row);
   } else if (ctx === "p") rows.push([editButton(item, ctx)]);
@@ -104,12 +107,12 @@ export function pushKeyboard(items) {
   return {
     inline_keyboard: [
       ...items.map((it, i) => [
-        { text: `${i + 1} ✅ 看完了`, callback_data: `rd:${it.id}:d` },
-        { text: `${i + 1} 🫳 放生`, callback_data: `rr:${it.id}:d` },
-        { text: `${i + 1} ⏭ 下次再說`, callback_data: `sk:${it.id}` },
+        { text: `${i + 1} ${B.read}`, callback_data: `rd:${it.id}:d` },
+        { text: `${i + 1} ${B.release}`, callback_data: `rr:${it.id}:d` },
+        { text: `${i + 1} ${B.snooze}`, callback_data: `sk:${it.id}` },
       ]),
       // 編輯鈕獨立一列，避免每則一列塞 4 顆按鈕
-      items.map((it, i) => editButton(it, "d", `✏️ 編輯 ${i + 1}`)),
+      items.map((it, i) => editButton(it, "d", B.editN(i + 1))),
     ],
   };
 }
@@ -117,7 +120,7 @@ export function pushKeyboard(items) {
 const parseArr = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; } };
 
 /** 每日推播訊息：最多 3 則，每則標題、分類列、一句話、前 3 條重點、連結；整則不超過 4096 字 */
-export function formatPush(items) {
+export function formatPush(items, now = new Date()) {
   const per = Math.floor((TG_LIMIT - 40) / items.length) - 4;
   const blocks = items.map((it, i) => {
     const kp = parseArr(it.key_points).slice(0, 3);
@@ -127,7 +130,7 @@ export function formatPush(items) {
     const link = linkOf(it) ? `\n🔗 ${linkOf(it)}` : "";
     return clip(lines.join("\n"), Math.max(per - link.length, 100)) + link;
   });
-  return clip(`☀️ 今天的 ${items.length} 則快讀收藏\n\n` + blocks.join("\n\n"));
+  return clip(`${dailyOpen(items.length, now)}\n\n` + blocks.join("\n\n"));
 }
 
 /** 診斷日誌只記狀態碼 */
@@ -144,11 +147,11 @@ export async function sendReadingCard(env, d, chat, item, ctx = "r") {
 }
 
 /** 深讀時段訊息：上次挑的（進行中）在上，下面是候選；每則一顆標題按鈕 */
-export function formatDeepSession(inProgress, candidates) {
-  const lines = ["📖 深讀時段"];
-  if (inProgress.length) lines.push("", "🚧 上次挑的（進行中）", ...inProgress.map((it, i) => `${i + 1}. ${itemTitle(it)}`));
-  if (candidates.length) lines.push("", `這次可以挑（重要度高→收藏最早，最多 ${DEEP_LIST} 則）`, ...candidates.map((it, i) => `${i + 1}. 【${it.importance || "—"}】${itemTitle(it)}`));
-  lines.push("", `點標題展開導讀卡；進行中最多 ${db.MAX_IN_PROGRESS} 則。`);
+export function formatDeepSession(inProgress, candidates, now = new Date()) {
+  const lines = [deepOpen(now)];
+  if (inProgress.length) lines.push("", M.deepInProgressHead, ...inProgress.map((it, i) => `${i + 1}. ${itemTitle(it)}`));
+  if (candidates.length) lines.push("", M.deepCandidatesHead(DEEP_LIST), ...candidates.map((it, i) => `${i + 1}. 【${it.importance || "—"}】${itemTitle(it)}`));
+  lines.push("", M.deepFoot(db.MAX_IN_PROGRESS));
   return clip(lines.join("\n"));
 }
 
@@ -183,10 +186,10 @@ export async function pushDaily(env, d) {
 export async function handleReadCommand(env, d, chat) {
   await safeSync(env, d);
   const [quick, deep, released] = await Promise.all([db.countUnreadByDepth(env.DB, DEPTH.QUICK), db.countUnreadByDepth(env.DB, DEPTH.DEEP), db.countByStatus(env.DB, STATUS.RELEASED)]);
-  if (!quick && !deep && !released) return void (await d.tg.sendMessage(chat, "目前沒有待閱讀的收藏。"));
+  if (!quick && !deep && !released) return void (await d.tg.sendMessage(chat, COPY.persona.readEmpty));
   const total = quick + deep;
-  await d.tg.sendMessage(chat, total ? `要讀哪一類的收藏？（待閱讀 ${total} 則）` : "目前沒有待閱讀的收藏，可以看看放生過的。", {
-    reply_markup: { inline_keyboard: [[{ text: `⚡ 快讀 (${quick})`, callback_data: "rt:q" }, { text: `📖 深讀 (${deep})`, callback_data: "rt:d" }], [{ text: `🫳 已放生 (${released})`, callback_data: "rx" }]] },
+  await d.tg.sendMessage(chat, total ? COPY.persona.readOpen : `${COPY.persona.readEmpty}\n${M.readOnlyReleased}`, {
+    reply_markup: { inline_keyboard: [[{ text: B.quick(quick), callback_data: "rt:q" }, { text: B.deep(deep), callback_data: "rt:d" }], [{ text: B.released(released), callback_data: "rx" }]] },
   });
 }
 
@@ -194,9 +197,9 @@ export async function handleReadCommand(env, d, chat) {
 async function showDepthLevels(env, d, chat, depth) {
   const c = await db.countUnreadByImportance(env.DB, depth);
   const total = LEVELS.reduce((s, l) => s + c[l], 0);
-  if (!total) return void (await d.tg.sendMessage(chat, `目前沒有待閱讀的${db.depthLabel(depth)}收藏。`));
-  await d.tg.sendMessage(chat, `${db.depthLabel(depth)}：要讀哪一級的收藏？（${total} 則）`, {
-    reply_markup: { inline_keyboard: [LEVELS.map((l) => ({ text: `${l} (${c[l]})`, callback_data: `rl:${DCODE[depth]}:${l}` }))] },
+  if (!total) return void (await d.tg.sendMessage(chat, `${COPY.persona.readEmpty}`));
+  await d.tg.sendMessage(chat, M.readLevelAsk(db.depthLabel(depth), total), {
+    reply_markup: { inline_keyboard: [LEVELS.map((l) => ({ text: B.level(l, c[l]), callback_data: `rl:${DCODE[depth]}:${l}` }))] },
   });
 }
 
@@ -206,9 +209,9 @@ export const PAGE_SIZE = 5;
 function pager(page, total, cbOf) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const nav = [];
-  if (page > 0) nav.push({ text: "⬅️ 上一頁", callback_data: cbOf(page - 1) });
-  if (page < pages - 1) nav.push({ text: "➡️ 下一頁", callback_data: cbOf(page + 1) });
-  return { nav, line: `第 ${page + 1}／${pages} 頁，共 ${total} 則`, pages };
+  if (page > 0) nav.push({ text: B.prev, callback_data: cbOf(page - 1) });
+  if (page < pages - 1) nav.push({ text: B.next, callback_data: cbOf(page + 1) });
+  return { nav, line: M.pageLine(page + 1, pages, total), pages };
 }
 
 /** 送出或（帶 msgId 時）原地更新一則清單訊息 */
@@ -220,13 +223,13 @@ async function putList(d, chat, msgId, text, markup) {
 /** 快讀／深讀＋重要度的清單：每頁 5 筆（收藏最早的在前），翻頁原地更新 */
 async function showLevel(env, d, chat, depth, level, page = 0, msgId = null) {
   const total = (await db.countUnreadByImportance(env.DB, depth))[level];
-  if (!total) return void (await putList(d, chat, msgId, `${db.depthLabel(depth)}重要度「${level}」目前沒有待閱讀的收藏。`, { inline_keyboard: [] }));
+  if (!total) return void (await putList(d, chat, msgId, COPY.persona.readEmpty, { inline_keyboard: [] }));
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   page = Math.min(Math.max(0, page), pages - 1);
   const rows = await db.listUnreadByImportance(env.DB, level, PAGE_SIZE, depth, page * PAGE_SIZE);
   const pg = pager(page, total, (n) => `rp:${DCODE[depth]}:${level}:${n}`);
   const mark = (r) => (r.in_progress_at ? "🚧 " : "");
-  const text = clip(`${db.depthLabel(depth)}重要度「${level}」待閱讀（收藏最早的在前）：\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${mark(r)}${itemTitle(r)}`).join("\n") + `\n\n${pg.line}`);
+  const text = clip(`${M.readLevelHead(db.depthLabel(depth), level)}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${mark(r)}${itemTitle(r)}`).join("\n") + `\n\n${pg.line}`);
   const kb = rows.map((r) => [{ text: itemTitle(r).slice(0, 20), callback_data: `rv:${r.id}` }]);
   if (pg.nav.length) kb.push(pg.nav);
   await putList(d, chat, msgId, text, { inline_keyboard: kb });
@@ -235,12 +238,12 @@ async function showLevel(env, d, chat, depth, level, page = 0, msgId = null) {
 /** 已放生清單：每頁 5 筆（最近放生的在前），點一下救回 */
 async function showReleased(env, d, chat, page = 0, msgId = null) {
   const total = await db.countByStatus(env.DB, STATUS.RELEASED);
-  if (!total) return void (await putList(d, chat, msgId, "目前沒有放生的收藏。", { inline_keyboard: [] }));
+  if (!total) return void (await putList(d, chat, msgId, COPY.persona.readEmpty, { inline_keyboard: [] }));
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   page = Math.min(Math.max(0, page), pages - 1);
   const rows = await db.listReleased(env.DB, PAGE_SIZE, page * PAGE_SIZE);
   const pg = pager(page, total, (n) => `rq:${n}`);
-  const text = clip("已放生（最近放生的在前），點一下可救回待閱讀：\n" + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${itemTitle(r)}`).join("\n") + `\n\n${pg.line}`);
+  const text = clip(`${M.releasedHead}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${itemTitle(r)}`).join("\n") + `\n\n${pg.line}`);
   const kb = rows.map((r) => [{ text: `↩️ ${itemTitle(r).slice(0, 18)}`, callback_data: `rb:${r.id}` }]);
   if (pg.nav.length) kb.push(pg.nav);
   await putList(d, chat, msgId, text, { inline_keyboard: kb });
@@ -249,23 +252,26 @@ async function showReleased(env, d, chat, page = 0, msgId = null) {
 /** 推播卡上把某則的按鈕列換成結果（其他則的按鈕保留） */
 async function markPushRow(d, cb, itemId, label) {
   const kb = cb.message?.reply_markup?.inline_keyboard;
-  if (!Array.isArray(kb)) return;
+  if (!Array.isArray(kb)) return false;
   const mine = (b) => b?.callback_data === `sk:${itemId}` || b?.callback_data === `rd:${itemId}:d` || b?.callback_data === `rr:${itemId}:d`;
   const idx = kb.findIndex((row) => row.some(mine));
-  if (idx < 0) return;
+  if (idx < 0) return false;
   const no = String(kb[idx][0]?.text || "").match(/^\d+/)?.[0];
   const next = kb
     .map((row, i) => (i === idx ? [{ text: `${no ? no + " " : ""}${label}`, callback_data: "nop" }] : row.filter((b) => b?.callback_data !== `ed:${itemId}:d`)))
     .filter((row) => row.length);
   await d.tg.editReplyMarkup(cb.message.chat.id, cb.message.message_id, { inline_keyboard: next }).catch(() => {});
+  // 整張推播卡每則都已「看完」或「放生」（「下次再說」的那列不算）→ 當天收工
+  const all = next.length > 0 && next.every((row) => row.length === 1 && row[0].callback_data === "nop" && [B.readDone, B.releaseDone].some((l) => String(row[0].text).endsWith(l)));
+  return all ? next.length : 0;
 }
 
-const STALE = { [STATUS.READ]: "這筆已經讀完了", [STATUS.CANCELLED]: "這筆已取消收藏", [STATUS.RELEASED]: "這筆已經放生了" };
+const STALE = { [STATUS.READ]: M.stale[STATUS.READ], [STATUS.CANCELLED]: M.stale[STATUS.CANCELLED], [STATUS.RELEASED]: M.stale[STATUS.RELEASED] };
 
 /** 看完了／放生：先改 Notion，成功才改 D1；失敗維持待閱讀並提示重試 */
 const FINISH = {
-  rd: { status: STATUS.READ, event: EVENT.DONE, done: "✅ 已看完", fail: "標記看完時 Notion 沒有回應成功，這筆還是待閱讀，沒有遺失。請稍後再按一次「✅ 看完了」。", log: "mark_read_error" },
-  rr: { status: STATUS.RELEASED, event: EVENT.RELEASED, done: "🫳 已放生", fail: "放生時 Notion 沒有回應成功，這筆還是待閱讀，沒有遺失。請稍後再按一次「🫳 放生」。", log: "release_error" },
+  rd: { status: STATUS.READ, event: EVENT.DONE, done: B.readDone, say: feedbackRead, fail: M.finishFail.rd, log: "mark_read_error" },
+  rr: { status: STATUS.RELEASED, event: EVENT.RELEASED, done: B.releaseDone, say: feedbackRelease, fail: M.finishFail.rr, log: "release_error" },
 };
 
 async function finish(kind, item, src, cb, env, d) {
@@ -278,7 +284,7 @@ async function finish(kind, item, src, cb, env, d) {
     if (item.notion_page_id) await d.setStatus(env, item.notion_page_id, f.status);
   } catch (e) {
     console.error(JSON.stringify({ ev: f.log, status: e?.status ?? null }));
-    await d.tg.answerCallback(cb.id, "Notion 沒有更新成功");
+    await d.tg.answerCallback(cb.id, M.notionNoUpdate);
     return void (await d.tg.sendMessage(chat, f.fail));
   }
   // 看完或放生：一併清掉深讀「進行中」
@@ -286,12 +292,15 @@ async function finish(kind, item, src, cb, env, d) {
   if (item.push_message_id != null) fields.push_message_id = null;
   await db.update(env.DB, item.id, fields);
   await logEvent(env, item.id, f.event, source);
+  const line = f.say(); // 放生：不二次確認、不惋惜
   if (fromPush) {
-    await d.tg.answerCallback(cb.id, `${f.done}：${itemTitle(item).slice(0, 30)}`);
-    return markPushRow(d, cb, item.id, f.done);
+    await d.tg.answerCallback(cb.id, line);
+    const allDone = await markPushRow(d, cb, item.id, f.done);
+    if (allDone) await d.tg.sendMessage(chat, dayDone(allDone)).catch(() => {}); // 只在最後一則被處理的那次觸發，一張推播卡只會發生一次
+    return;
   }
   await d.tg.answerCallback(cb.id);
-  await d.tg.editText(chat, msgId, `${f.done}\n${itemTitle(item)}`).catch(() => {});
+  await d.tg.editText(chat, msgId, `${line}\n${itemTitle(item)}`).catch(() => {});
   const links = doneButtons(item);
   if (links) await d.tg.editReplyMarkup(chat, msgId, links).catch(() => {});
 }
@@ -300,20 +309,20 @@ async function finish(kind, item, src, cb, env, d) {
 async function revive(item, cb, env, d) {
   const chat = cb.message.chat.id;
   if (item.status !== STATUS.RELEASED) {
-    const why = item.status === STATUS.DONE ? "這筆已經在待閱讀了" : STALE[item.status] || "這筆不能救回";
+    const why = item.status === STATUS.DONE ? M.revivedAlready : STALE[item.status] || M.revivedCant;
     return void (await d.tg.answerCallback(cb.id, why));
   }
   try {
     if (item.notion_page_id) await d.setStatus(env, item.notion_page_id, STATUS.DONE);
   } catch (e) {
     console.error(JSON.stringify({ ev: "revive_error", status: e?.status ?? null }));
-    await d.tg.answerCallback(cb.id, "Notion 沒有更新成功");
-    return void (await d.tg.sendMessage(chat, "救回時 Notion 沒有回應成功，這筆還是放生狀態。請稍後再從 /read 的「已放生」重試。"));
+    await d.tg.answerCallback(cb.id, M.notionNoUpdate);
+    return void (await d.tg.sendMessage(chat, M.reviveFail));
   }
   await db.update(env.DB, item.id, { status: STATUS.DONE, read_at: null });
   await logEvent(env, item.id, EVENT.REVIVED, SOURCE.READ);
-  await d.tg.answerCallback(cb.id, "已救回待閱讀");
-  await d.tg.sendMessage(chat, `↩️ 已救回待閱讀\n${itemTitle(item)}`, doneButtons(item) ? { reply_markup: doneButtons(item) } : {});
+  await d.tg.answerCallback(cb.id, M.revivedToast);
+  await d.tg.sendMessage(chat, M.revived(itemTitle(item)), doneButtons(item) ? { reply_markup: doneButtons(item) } : {});
 }
 
 /** 消化方式寫回 Notion：資料庫有「消化方式」select 欄位才寫；任何失敗只記 log，不影響主流程（D1 為準） */
@@ -339,27 +348,27 @@ async function pickInProgress(env, item, source) {
 /** 進行中已滿：提示先替舊的決定去向，附進行中標題按鈕可直接打開 */
 async function sayFull(env, d, cb, chat) {
   const cur = await db.listInProgress(env.DB);
-  await d.tg.answerCallback(cb.id, `進行中已有 ${db.MAX_IN_PROGRESS} 則，先替舊的決定去向`);
-  await d.tg.sendMessage(chat, `進行中已有 ${db.MAX_IN_PROGRESS} 則，不能再挑新的。請先替舊的決定去向（✅ 看完了／🫳 放生；⏭ 下次再說會保留進行中）：\n` + cur.map((it, i) => `${i + 1}. ${itemTitle(it)}`).join("\n"), {
+  await d.tg.answerCallback(cb.id, M.deepFullToast(db.MAX_IN_PROGRESS));
+  await d.tg.sendMessage(chat, `${COPY.persona.deepFull(db.MAX_IN_PROGRESS)}\n${M.deepFullHint}\n` + cur.map((it, i) => `${i + 1}. ${itemTitle(it)}`).join("\n"), {
     reply_markup: { inline_keyboard: cur.map((it) => [{ text: `🚧 ${itemTitle(it)}`.slice(0, 40), callback_data: `dv:${it.id}` }]) },
   });
 }
 
 /** dv：深讀時段點標題 → 設進行中、記 picked，展開完整導讀卡 */
 async function openDeep(item, cb, env, d, chat) {
-  if (db.depthOf(item) !== DEPTH.DEEP) return void (await d.tg.answerCallback(cb.id, "這筆已改成快讀，不在深讀清單了"));
+  if (db.depthOf(item) !== DEPTH.DEEP) return void (await d.tg.answerCallback(cb.id, M.quickGone));
   const r = await pickInProgress(env, item, SOURCE.DEEP);
   if (r === "full") return sayFull(env, d, cb, chat);
-  await d.tg.answerCallback(cb.id, r === "ok" ? "已設為進行中" : undefined);
+  await d.tg.answerCallback(cb.id, r === "ok" ? M.progressSet : undefined);
   await sendReadingCard(env, d, chat, await db.getItem(env.DB, item.id), "p");
 }
 
 /** ip：/read 展開的深讀導讀卡上「設為進行中」 */
 async function markInProgress(item, cb, env, d, chat, msgId) {
-  if (db.depthOf(item) !== DEPTH.DEEP) return void (await d.tg.answerCallback(cb.id, "只有深讀可以設為進行中"));
+  if (db.depthOf(item) !== DEPTH.DEEP) return void (await d.tg.answerCallback(cb.id, M.onlyDeepProgress));
   const r = await pickInProgress(env, item, SOURCE.READ);
   if (r === "full") return sayFull(env, d, cb, chat);
-  await d.tg.answerCallback(cb.id, r === "ok" ? "已設為進行中" : "本來就在進行中");
+  await d.tg.answerCallback(cb.id, r === "ok" ? M.progressSet : M.progressAlready);
   const fresh = await db.getItem(env.DB, item.id);
   await d.tg.editText(chat, msgId, formatReading(fresh), readingKeyboard(fresh, "r")).catch(() => {});
 }
@@ -367,8 +376,9 @@ async function markInProgress(item, cb, env, d, chat, msgId) {
 /** sd：深讀時段導讀卡的「下次再說」——保留進行中，只記事件 */
 async function snoozeDeep(item, cb, env, d, chat, msgId) {
   await logEvent(env, item.id, EVENT.SNOOZED, SOURCE.DEEP);
-  await d.tg.answerCallback(cb.id, "好，下次再說（仍在進行中）");
-  await d.tg.editText(chat, msgId, `⏭ 下次再說（仍在進行中）\n${itemTitle(item)}`, doneButtons(item) ?? { inline_keyboard: [] }).catch(() => {});
+  const line = feedbackSnooze();
+  await d.tg.answerCallback(cb.id, line);
+  await d.tg.editText(chat, msgId, `${line}\n${M.snoozeKeepsProgress}\n${itemTitle(item)}`, doneButtons(item) ?? { inline_keyboard: [] }).catch(() => {});
 }
 
 /** dt：導讀卡切換快讀／深讀；切成快讀會清掉進行中 */
@@ -376,7 +386,7 @@ async function toggleDepth(item, ctx, cb, env, d, chat, msgId) {
   const next = db.depthOf(item) === DEPTH.DEEP ? DEPTH.QUICK : DEPTH.DEEP;
   await db.update(env.DB, item.id, { depth: next, ...(next === DEPTH.QUICK ? { in_progress_at: null } : {}) });
   await logEvent(env, item.id, EVENT.DEPTH_CHANGED, ctx === "p" ? SOURCE.DEEP : SOURCE.READ);
-  await d.tg.answerCallback(cb.id, `已改成${db.depthLabel(next)}`);
+  await d.tg.answerCallback(cb.id, M.depthChanged(db.depthLabel(next)));
   const fresh = await db.getItem(env.DB, item.id);
   await d.tg.editText(chat, msgId, formatReading(fresh), readingKeyboard(fresh, ctx === "p" ? "p" : "r")).catch(() => {});
   await syncDepthToNotion(env, d, fresh, next);
@@ -415,7 +425,7 @@ async function saveEdit(item, ctx, code, cb, env, d, chat, msgId) {
   const st = decState(code);
   if (!st) return void (await d.tg.answerCallback(cb.id));
   const diff = diffState(item, st);
-  if (!Object.keys(diff).length) { await d.tg.answerCallback(cb.id, "沒有變更"); return closeEdit(item, ctx, cb, env, d, chat, msgId, true); }
+  if (!Object.keys(diff).length) { await d.tg.answerCallback(cb.id, M.editNoChange); return closeEdit(item, ctx, cb, env, d, chat, msgId, true); }
   const selects = {};
   for (const k of ["importance", "tag"]) if (diff[k]) selects[NOTION_EDIT_PROP[k]] = diff[k];
   if (Object.keys(selects).length && item.notion_page_id) {
@@ -423,8 +433,8 @@ async function saveEdit(item, ctx, code, cb, env, d, chat, msgId) {
       await d.setSelects(env, item.notion_page_id, selects);
     } catch (e) {
       console.error(JSON.stringify({ ev: "edit_error", props: Object.keys(selects), status: e?.status ?? null }));
-      await d.tg.answerCallback(cb.id, "Notion 沒有更新成功");
-      return void (await d.tg.sendMessage(chat, `儲存時 Notion 沒有回應成功${e?.status ? `（${describeNotionError(e)}）` : ""}，這筆維持原本的設定，沒有遺失；你選的內容還留在編輯面板上，請稍後再按一次「💾 儲存」。`));
+      await d.tg.answerCallback(cb.id, M.notionNoUpdate);
+      return void (await d.tg.sendMessage(chat, M.editFail(e?.status ? `（${describeNotionError(e)}）` : "")));
     }
   }
   const fields = {};
@@ -434,7 +444,7 @@ async function saveEdit(item, ctx, code, cb, env, d, chat, msgId) {
   await db.update(env.DB, item.id, fields);
   await logEvent(env, item.id, diff.importance || diff.tag ? EVENT.EDITED : EVENT.DEPTH_CHANGED, EDIT_SOURCE[ctx] ?? SOURCE.READ);
   const fresh = await db.getItem(env.DB, item.id);
-  await d.tg.answerCallback(cb.id, "已儲存");
+  await d.tg.answerCallback(cb.id, M.editSaved);
   await d.tg.editText(chat, msgId, formatReading(fresh), cardKeyboard(fresh, ctx)).catch(() => {});
   if (diff.depth) await syncDepthToNotion(env, d, fresh, diff.depth);
 }
@@ -476,14 +486,14 @@ export async function handleReadingCallback(kind, arg, arg2, cb, env, d, arg3) {
       if (it) depth = db.depthOf(it);
       if (it?.status === STATUS.DONE) await logEvent(env, it.id, EVENT.SNOOZED, SOURCE.READ);
     }
-    await d.tg.answerCallback(cb.id);
+    await d.tg.answerCallback(cb.id, arg2 ? feedbackSnooze() : undefined);
     return showLevel(env, d, chat, depth, arg);
   }
   const item = await db.getItem(env.DB, Number(arg));
-  if (!item) return void (await d.tg.answerCallback(cb.id, "找不到這筆收藏"));
+  if (!item) return void (await d.tg.answerCallback(cb.id, M.notFoundThis));
   if (kind === "rb") return revive(item, cb, env, d);
   if (STALE[item.status]) return void (await d.tg.answerCallback(cb.id, STALE[item.status]));
-  if (item.status !== STATUS.DONE) return void (await d.tg.answerCallback(cb.id, "這筆還不能閱讀"));
+  if (item.status !== STATUS.DONE) return void (await d.tg.answerCallback(cb.id, M.notReadable));
 
   if (kind === "rv") {
     await d.tg.answerCallback(cb.id);
@@ -499,9 +509,9 @@ export async function handleReadingCallback(kind, arg, arg2, cb, env, d, arg3) {
   if (kind === "ev") return saveEdit(item, arg2, arg3, cb, env, d, chat, msgId);
   if (kind === "dt") return toggleDepth(item, arg2, cb, env, d, chat, msgId);
   // sk：只在該則目前的推播卡上有效；只更新 last_pushed_at（排到同級最後），不補推下一則
-  if (item.push_message_id !== msgId) return void (await d.tg.answerCallback(cb.id, "這張推播卡已經過期，請用最新的那張"));
+  if (item.push_message_id !== msgId) return void (await d.tg.answerCallback(cb.id, M.pushExpired));
   await db.update(env.DB, item.id, { last_pushed_at: new Date().toISOString(), push_message_id: null });
   await logEvent(env, item.id, EVENT.SNOOZED, SOURCE.DAILY);
-  await d.tg.answerCallback(cb.id, "好，下次再說");
-  await markPushRow(d, cb, item.id, "⏭ 下次再說");
+  await d.tg.answerCallback(cb.id, feedbackSnooze());
+  await markPushRow(d, cb, item.id, B.snoozeDone);
 }

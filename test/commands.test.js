@@ -26,6 +26,7 @@ describe("指令清單一致性", () => {
   });
   it("/help 條列 = 來源", () => expect(sorted(bulletSet(HELP))).toEqual(sorted(source)));
   it("/start、純文字提示、每週彙整的指令列 = 來源", async () => {
-    for (const t of [START, HINT, await buildDigest(makeDb())]) expect(sorted(lineSet(t))).toEqual(sorted(source));
+    expect(START).toContain("/help"); // /start 不列指令清單，指向 /help
+    for (const t of [HINT, await buildDigest(makeDb())]) expect(sorted(lineSet(t))).toEqual(sorted(source));
   });
 });

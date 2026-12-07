@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { handleUpdate, notionUrlOf } from "../src/handler.js";
 import { createTelegram } from "../src/telegram.js";
 import { sendDigest } from "../src/digest.js";
+import { COPY } from "../src/copy.js";
 import { makeDb, makeDeps, ENV, msg, R } from "./helpers.js";
 import { GeminiError } from "../src/gemini.js";
 
@@ -32,7 +33,7 @@ describe("不收藏", () => {
     await send(db, d, cb("rmy:1", 555));
     expect(rows(db)[0].status).toBe("已取消");
     expect(archive).not.toHaveBeenCalled();
-    expect(edit).toHaveBeenCalledWith(42, botMid, "已取消收藏");
+    expect(edit).toHaveBeenCalledWith(42, botMid, COPY.persona.cancelled);
   });
   it("返回不改狀態", async () => {
     const db = makeDb(), d = makeDeps();
@@ -50,16 +51,16 @@ describe("不收藏", () => {
   it("/remove 列出待確認＋未摘要（含連結、按鈕），確認後移除；無項目時提示", async () => {
     const db = makeDb(), d = makeDeps();
     await send(db, d, msg("/remove"));
-    expect(d.sent[0].text).toBe("目前沒有待確認的項目。");
+    expect(d.sent[0].text).toBe(COPY.persona.pendingEmpty);
     await send(db, d, msg(URL1));
     await send(db, d, msg("/remove"));
     const m = d.sent.at(-1);
     expect(m.text).toContain(URL1); // 原始連結（含追蹤參數）
-    expect(m.extra.reply_markup.inline_keyboard[0][0].callback_data).toBe("rm:1");
-    await send(db, d, cb("rm:1", 700)); await send(db, d, cb("rmy:1", 701));
+    expect(m.extra.reply_markup.inline_keyboard[0][0].callback_data).toBe("rm:1:l"); // :l ＝ 從 /remove 清單來
+    await send(db, d, cb("rm:1:l", 700)); await send(db, d, cb("rmy:1:l", 701));
     expect(rows(db)[0].status).toBe("已取消");
     await send(db, d, msg("/pending"));
-    expect(d.sent.at(-1).text).toBe("目前沒有待確認的項目。"); // /pending 不顯示已取消
+    expect(d.sent.at(-1).text).toBe(COPY.persona.pendingEmpty); // /pending 不顯示已取消
   });
   it("已歸檔拒絕移除，並附在 Notion 開啟按鈕", async () => {
     const db = makeDb(), d = makeDeps();
@@ -92,12 +93,13 @@ describe("連結與 Notion 連結", () => {
   it("確認訊息最上面一行是原始連結（保留追蹤參數），純文字顯示無連結", async () => {
     const db = makeDb(), d = makeDeps();
     await send(db, d, msg(URL1));
-    expect(d.sent[0].text.split("\n")[0]).toBe(`🔗 ${URL1}`);
+    expect(d.sent[0].text.split("\n")[0]).toMatch(/^（[^）]{2,6}）/); // 人設開場在最上面
+    expect(d.sent[0].text.split("\n")[2]).toBe(`🔗 ${URL1}`); // 接著是原始連結
     expect(rows(db)[0].url_norm).toBe("https://threads.com/share/abc");
     await send(db, d, msg("/save 純文字")); await send(db, d, cb("sn:1", 5));
     expect(d.sent.at(-1).text).not.toContain("🔗");
     await send(db, d, msg("/pending"));
-    expect(d.sent.at(-1).text).toContain("（無連結）");
+    expect(d.sent.at(-1).text).toContain("［無連結］");
   });
   it("歸檔完成：兩顆 url 按鈕，Notion 網址存入 D1", async () => {
     const db = makeDb(), d = makeDeps();
@@ -152,7 +154,7 @@ describe("導覽", () => {
     await send(db, d, msg("/start"));
     expect(set).toHaveBeenCalled();
     const m = d.sent[0];
-    expect(m.text).toMatch(/①[\s\S]*②[\s\S]*③/);
+    expect(m.text).toContain("/help");
     expect(m.extra.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: "看全部指令", callback_data: "help" });
     expect(d.sent).toHaveLength(1);
     await send(db, d, cb("help", 3));

@@ -6,6 +6,7 @@ import { formatReading } from "../src/telegram.js";
 import { buildDigest } from "../src/digest.js";
 import { formatPush } from "../src/reading.js";
 import * as dbm from "../src/db.js";
+import { COPY } from "../src/copy.js";
 import { makeDb, makeDeps, ENV, msg } from "./helpers.js";
 
 let n = 0;
@@ -47,7 +48,8 @@ describe("排序與推播", () => {
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
     const t = d.sent[0].text;
-    expect(t).toContain("今天的 3 則快讀收藏");
+    expect(t).toMatch(/^（[^）]{2,6}）/);
+    expect(t).toContain("3 則");
     expect(t.indexOf(row(db, hi).title)).toBeLessThan(t.indexOf(row(db, mid).title));
     expect(t.indexOf(row(db, mid).title)).toBeLessThan(t.indexOf(row(db, low).title));
     expect(t).not.toContain(row(db, low2).title);
@@ -63,7 +65,7 @@ describe("排序與推播", () => {
     const { db, d } = setup();
     add(db); add(db);
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
-    expect(d.sent[0].text).toContain("今天的 2 則快讀收藏");
+    expect(d.sent[0].text).toMatch(/^（[^）]{2,6}）.*2 則/);
     expect(d.sent[0].extra.reply_markup.inline_keyboard).toHaveLength(3); // 2 則各一列＋編輯列
   });
   it("新推播讓舊推播卡失效", async () => {
@@ -88,7 +90,8 @@ describe("排序與推播", () => {
     d.tg.setMyCommands = vi.fn(async () => true);
     await runScheduled({ cron: "0 1 * * SUN" }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
-    expect(d.sent[0].text).toContain("待閱讀 1 則");
+    expect(d.sent[0].text).toMatch(/^（[^）]{2,6}）/); // 沒有處理過的週 → 低能量週文案
+    expect(d.sent[0].text).not.toContain("待閱讀");
     expect(d.tg.setMyCommands).toHaveBeenCalled();
     expect(row(db, 1).push_message_id).toBeNull();
   });
@@ -124,7 +127,8 @@ describe("看完了", () => {
     expect(d.setStatus).toHaveBeenCalledWith(expect.anything(), "page-1", "閱讀完畢");
     const r = row(db, id);
     expect(r.status).toBe("閱讀完畢"); expect(r.read_at).toBeTruthy();
-    expect(d.edits[0].t).toContain("✅ 已看完");
+    expect(d.edits[0].t).toMatch(/^（[^）]{2,6}）/);
+    expect(d.edits[0].t).toContain(row(db, id).title);
     expect(d.marks[0].k.inline_keyboard[0].map((b) => b.text)).toEqual(["在 Notion 開啟", "原始貼文"]);
     expect(events(db).map((e) => [e.item_id, e.type, e.source])).toEqual([[id, "done", "read"]]);
     await handleUpdate(cb(`rd:${id}:r`), ENV(db), d); // 舊按鈕
@@ -240,7 +244,7 @@ describe("放生與救回", () => {
     await handleUpdate(msg("/read"), ENV(db), d);
     expect(d.sent[0].extra.reply_markup.inline_keyboard[1][0].text).toBe("🫳 已放生 (1)");
     await handleUpdate(cb("rx"), ENV(makeDb()), d);
-    expect(d.sent.at(-1).text).toBe("目前沒有放生的收藏。");
+    expect(d.sent.at(-1).text).toBe(COPY.persona.readEmpty);
   });
 });
 
@@ -296,7 +300,7 @@ describe("/read", () => {
     const { db, d } = setup();
     add(db, { status: "待確認" });
     await handleUpdate(msg("/read"), ENV(db), d);
-    expect(d.sent[0].text).toBe("目前沒有待閱讀的收藏。");
+    expect(d.sent[0].text).toBe(COPY.persona.readEmpty);
   });
   it("三顆計數按鈕；清單最多 5 筆且收藏最早在前；點標題送導讀卡", async () => {
     const { db, d } = setup();
@@ -323,6 +327,7 @@ describe("彙整", () => {
     const db = makeDb();
     add(db, { title: "讀完的", status: "閱讀完畢", at: new Date().toISOString() });
     add(db, { title: "沒讀的", at: new Date().toISOString() });
+    db.raw.prepare("INSERT INTO events (user_id,item_id,type,source,created_at) VALUES (42,1,'done','read',?)").run(new Date().toISOString());
     const t = await buildDigest(db);
     expect(t).toContain("✅ 【中】讀完的");
     expect(t).toContain("沒讀的");
@@ -350,7 +355,7 @@ describe("彙整：有下文率與待讀增減", () => {
     add(db, { at: "2020-01-01T00:00:00Z" });
     ev(db, "done"); ev(db, "released");
     const t = await buildDigest(db);
-    expect(t).toContain("本週沒有新收藏");
+    expect(t).toContain("本週沒有新歸檔的項目");
     expect(t).toContain("本週有下文率：—（本週沒有新增；看完＋放生 2 則）");
     expect(t).toContain("待閱讀 1 則（比上週 -2）");
   });

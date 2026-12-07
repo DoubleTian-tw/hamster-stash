@@ -421,7 +421,9 @@ describe("週日彙整", () => {
     expect(await buildDigest(db)).toContain("本週有挑的時段 2 個，其中挑中的都有下文 1 個");
   });
   it("沒有深讀時：進行中顯示無", async () => {
-    const t = await buildDigest(makeDb());
+    const db = makeDb();
+    ev(db, 1, "done", "daily", now.toISOString()); // 有處理才是有進度的週（低能量週不列深讀區塊）
+    const t = await buildDigest(db, now);
     expect(t).toContain("進行中：無"); expect(t).toContain("待讀 0 則");
   });
 });

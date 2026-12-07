@@ -44,7 +44,7 @@ describe("連結收藏", () => {
     const db = makeDb();
     const d = makeDeps({ summarize: async () => R({ is_truncated: true, needsScreenshot: true, reason: "r" }) });
     await send(db, d, msg("https://example.com/a"));
-    expect(d.sent[0].text.split("\n").slice(0, 3).join("\n")).toContain("⚠️ 原文被截斷，可能不完整");
+    expect(d.sent[0].text.split("\n").slice(0, 5).join("\n")).toContain("⚠️ 原文被截斷，可能不完整");
     expect(d.sent[0].text).toContain("請優先貼上原文文字");
   });
 
@@ -73,7 +73,7 @@ describe("連結收藏", () => {
     const d = makeDeps({ summarize: async () => { throw new GeminiError("http", 503); } });
     await send(db, d, msg("https://example.com/x"));
     expect(rows(db)[0].status).toBe("未摘要");
-    expect(d.sent[0].text).toContain("忙線");
+    expect(d.sent[0].text).toContain("卡住了");
     const d2 = makeDeps();
     await send(db, d2, msg("https://example.com/x"));
     expect(rows(db)).toHaveLength(1);
@@ -103,7 +103,7 @@ describe("純文字與指令", () => {
     const db = makeDb(), d = makeDeps();
     await send(db, d, msg("/start"));
     await send(db, d, msg("/help"));
-    expect(d.sent[0].text).toContain("分享");
+    expect(d.sent[0].text).toContain("囤囤鼠");
     expect(d.sent[1].text).toContain("/pending");
   });
   it("/pending 列待確認（最多 5 筆，其餘註明還有 N 筆）", async () => {

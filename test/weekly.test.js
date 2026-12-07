@@ -42,10 +42,10 @@ describe("/weekly", () => {
     db.raw.prepare("UPDATE items SET created_at='2020-01-01T00:00:00Z'").run();
     await handleUpdate(msg("/weekly"), ENV(db), d);
     expect(d.sent[0].text).toContain("待確認：1 筆");
-    expect(d.sent[0].text).toContain("本週沒有新歸檔");
+    expect(d.sent[0].text).toMatch(/^（[^）]{2,6}）/); // 沒有處理過 → 低能量週
     const e = makeDeps();
     await handleUpdate(msg("/weekly"), ENV(makeDb()), e);
-    expect(e.sent[0].text).toContain("本週沒有新收藏");
+    expect(e.sent[0].text).toMatch(/^（[^）]{2,6}）/);
   });
   it("非白名單忽略", async () => {
     const db = makeDb(), d = makeDeps();
@@ -56,7 +56,7 @@ describe("/weekly", () => {
     const db = makeDb(), d = makeDeps();
     await handleUpdate(msg("/help"), ENV(db), d); await handleUpdate(msg("/start"), ENV(db), d);
     expect(d.sent[0].text).toContain("/weekly");
-    expect(d.sent[1].text).toContain("/weekly");
+    expect(d.sent[1].text).toContain("/help");
     const { COMMANDS } = await import("../src/commands.js");
     expect(COMMANDS).toHaveLength(6);
   });

@@ -58,7 +58,7 @@ describe("/pending 按鈕", () => {
     await send(db2, d, msg("https://a.com/x"));
     await send(db2, d, msg("/pending"));
     const p = d.sent.at(-1);
-    expect(p.text).toContain("（未摘要）");
+    expect(p.text).toContain("［未摘要］");
     expect(p.extra.reply_markup.inline_keyboard[0][0]).toMatchObject({ callback_data: "rs:1" });
     expect(p.extra.reply_markup.inline_keyboard[0][0].text).toContain("重新摘要");
   });
@@ -69,7 +69,7 @@ describe("/pending 按鈕", () => {
     await send(db, d, cb("rs:1"));
     expect(fail).toHaveBeenCalledTimes(2); // 1 次為原收藏、1 次為重新摘要（不連續重試）
     expect(rows(db)[0].status).toBe("未摘要");
-    expect(d.sent.at(-1).text).toContain("免費額度");
+    expect(d.sent.at(-1).text).toContain("額度");
     const ok = makeDeps();
     await send(db, ok, cb("rs:1"));
     expect(rows(db)[0]).toMatchObject({ status: "待確認", title: "主題：結論" });

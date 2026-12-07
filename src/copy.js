@@ -1,0 +1,324 @@
+/**
+ * 對外文案的唯一來源（人設：囤囤鼠，住在手機裡、一起愛囤貨的熟人倉鼠同夥）。
+ * 規則（test/copy.test.js 會掃整個 COPY）：
+ * - persona 區每則文案以「1 個括號動作」開頭（2–6 字），一則訊息最多 1 個，不插在標題、摘要或按鈕之間。
+ * - 不報總積欠數、「下次再說」完全中性、「放生」不二次確認不惋惜。
+ * - 禁用詞（去 AI 味）：太棒了！／繼續保持！／已成功為您…／為您的知識庫增添…／希望這對你有幫助。
+ * - 葉節點只能是：字串、字串陣列（輪替池）、或只吃字串／數字參數的函式（回傳字串，或 null 表示該參數下不適用）。
+ * 新增訊息：只改這裡，呼叫端用下方的 say* 與命名函式。
+ */
+
+// ───────────── 輪替 ─────────────
+
+const render = (e, args) => (typeof e === "function" ? e(...args) : e);
+
+let rng = Math.random;
+const lastPick = new Map();
+/** 測試用：固定亂數（傳 null 還原）。 */
+export function setRandom(fn) { rng = fn || Math.random; lastPick.clear(); }
+
+/** 從池中隨機挑一句，同一個 key 不連續兩次同一句（高頻訊息用）。 */
+export function say(key, pool, ...args) {
+  const list = pool.map((e) => render(e, args)).filter((s) => s != null);
+  if (list.length === 1) return list[0];
+  let i = Math.min(Math.floor(rng() * list.length), list.length - 1);
+  if (lastPick.get(key) === i) i = (i + 1) % list.length;
+  lastPick.set(key, i);
+  return list[i];
+}
+
+/** 依序號輪替（排程訊息用；序號連續就保證不連續兩次同一句，不靠記憶體）。 */
+export function sayBy(pool, ordinal, ...args) {
+  const list = pool.map((e) => render(e, args)).filter((s) => s != null);
+  return list[((ordinal % list.length) + list.length) % list.length];
+}
+
+const TPE_MS = 8 * 3600000;
+const taipeiDays = (now) => Math.floor((now.getTime() + TPE_MS) / 86400000);
+/** 台灣日期序號（每天 +1） */
+export const dayOrdinal = (now = new Date()) => taipeiDays(now);
+/** 台灣週序號（週一為一週起點，每週 +1） */
+export const weekOrdinal = (now = new Date()) => Math.floor((taipeiDays(now) + 3) / 7);
+/** 深讀時段序號：週二 0、週四 1、週六 2（其他時間手動觸發視為 0），每週 ×3，連續的時段序號相差 1 */
+export function sessionOrdinal(now = new Date()) {
+  const wd = (taipeiDays(now) + 4) % 7; // 週日 0
+  const slot = wd === 4 ? 1 : wd === 6 ? 2 : 0;
+  return weekOrdinal(now) * 3 + slot;
+}
+
+// ───────────── 人設文案 ─────────────
+
+const persona = {
+  // ① 剛收藏
+  confirmOpen: [
+    "（啪地接住）手速很快嘛，我先整理成這樣，沒問題就塞倉庫：",
+    "（接住）又挖到什麼好東西？先幫你理好重點，確認一下：",
+  ],
+  archived: [
+    "（塞進倉庫）收妥了，放心去忙吧。",
+    "（拍拍手）塞好囉，之後再找時間拿出來配。",
+  ],
+  cancelled: "（鬆手）好喔，這則不收，當沒看過。",
+  removed: "（清掉）移除了，口袋清爽。",
+
+  // ② 主動推播
+  dailyOpen: [
+    (n) => `（探頭）早安，今天挑了 ${n} 則短的配早餐，瞄完摘要也算看過：`,
+    (n) => (Number(n) === 3 ? "（遞三張卡）早安，今天這 3 則都很短，掃過重點就能收工：" : null),
+    (n) => `（探頭）早，挑了 ${n} 則好消化的，趁咖啡還沒涼翻一下：`,
+  ],
+  deepOpen: [
+    "（雙手捧上）這週的長文清單，挑 1、2 則有興趣的就好，沒空也能直接放生：",
+    "（抱一疊出來）這幾篇比較有份量，選 1、2 則想看的標起來，其他先放著沒關係：",
+  ],
+  dayDone: [ // n＝當天那張推播卡的則數（通常 3）
+    () => "（滿足拍肚）今天這批全部搞定，剩下的交給明天。",
+    (n) => `（伸懶腰）今日 ${n} 則清完收工，倉庫又輕了一點。`,
+  ],
+
+  // ③ 三顆按鈕回饋
+  read: [
+    "（拍拍手）這則收工！",
+    "（點頭）消化掉一則，漂亮。",
+    "（畫勾）看完了，幫你收起來囉。",
+  ],
+  release: [
+    "（輕輕放走）掰掰啦，紀錄還留著，哪天想找隨時翻出來。",
+    "（收進舊盒子）放生成功，腦袋又多了一點空間。",
+    "（揮揮小手）這則先放生，之後想查都還在紀錄裡。",
+  ],
+  snooze: [
+    "（塞回口袋）好喔，改天再拿出來給你看。",
+    "（收回去）沒問題，下次有空再碰面。",
+  ],
+
+  // ④ 週日彙整（total＝看完＋放生；有進度：total ≥ 1。只有一邊有數字時不寫另一邊）
+  weeklyProgress: [
+    (total, read, drop) => {
+      const what = Number(drop) === 0 ? `看完 ${read} 則` : Number(read) === 0 ? `果斷放生 ${drop} 則` : `處理掉 ${total} 則，看完 ${read} 則、果斷放生 ${drop} 則`;
+      return `（泡杯茶）這週${what}，比光存不看強多了。`;
+    },
+    (total, read, drop) => {
+      const what = Number(drop) === 0 ? `看了 ${read} 則` : Number(read) === 0 ? `放生了 ${drop} 則` : `看了 ${read} 則、放生 ${drop} 則`;
+      return `（翻小本本）這週幫 ${total} 則找到下文：${what}，倉庫清爽不少。`;
+    },
+  ],
+  weeklyLow: [
+    "（拍拍肩）這週忙翻了吧？文章跑不掉，下週有空再翻幾則就好。",
+    "（泡杯熱茶）這週辛苦了，忙起來本來就沒空翻文章，下週再慢慢配早餐。",
+  ],
+
+  // ⑤ 主動指令
+  start: "（探頭）嗨，我是囤囤鼠。看到想存的貼文或連結直接丟給我，我幫你整理重點塞進倉庫，每天早上再挑 3 則短的配早餐。輸入 /help 可以看所有指令。",
+  helpOpen: "（遞小抄）用法很簡單，丟連結或文字給我就會幫你整理。下面這些指令隨時能叫我：",
+  readOpen: "（打開倉庫門）想翻哪一類？",
+  readEmpty: "（探頭往裡看）這區空空的，沒東西卡著真不錯。",
+  pendingOpen: "（翻翻口袋）這幾則還沒確認要不要收進倉庫：",
+  pendingEmpty: "（拍拍手）口袋清空了，沒有待確認的項目。",
+
+  // ⑥ 邊界與錯誤
+  quota: "（頰囊塞滿了）今天的整理額度用完了，先休息一下，明天再繼續囤！",
+  fetchFail: "（抓抓頭）這個連結我翻不開，直接把內文複製貼給我，我一樣幫你整理。",
+  deepFull: (n) => `（抱不住了）手上已經有 ${n} 則深讀在進行中囉，先處理掉一則再換這篇吧。`,
+  glitch: "（手滑）剛才整理到一半卡住了，過一分鐘再丟一次給我試試。",
+};
+
+// ───────────── 按鈕文字（一律不放括號動作） ─────────────
+
+const buttons = {
+  read: "✅ 看完了",
+  release: "🫳 放生",
+  snooze: "⏭ 下次再說",
+  readDone: "✅ 已看完",
+  releaseDone: "🫳 已放生",
+  snoozeDone: "⏭ 下次再說",
+  edit: "✏️ 編輯",
+  editN: (n) => `✏️ 編輯 ${n}`,
+  save: "💾 儲存",
+  cancel: "取消",
+  setInProgress: "📌 設為進行中",
+  notion: "在 Notion 開啟",
+  original: "原始貼文",
+  prev: "⬅️ 上一頁",
+  next: "➡️ 下一頁",
+  allCommands: "看全部指令",
+  noSave: "🗑 不收藏",
+  confirm: "確定",
+  back: "返回",
+  moreTags: "其他標籤…",
+  importance: (v) => `重要度 ${v}`,
+  depthToggle: (cur, other) => `消化方式：${cur}，點此改${other}`,
+  resummarize: (title) => `重新摘要：${title}`,
+  saveAsNew: "存成新收藏",
+  quick: (n) => `⚡ 快讀 (${n})`,
+  deep: (n) => `📖 深讀 (${n})`,
+  released: (n) => `🫳 已放生 (${n})`,
+  level: (l, n) => `${l} (${n})`,
+};
+
+// ───────────── 指令清單（選單與 /help 的唯一來源，commands.js 由此產生） ─────────────
+
+const commands = [
+  { command: "pending", menu: "查看待確認的收藏", help: "查看待確認的收藏，可直接點選收藏或重新摘要" },
+  { command: "save", usage: "內容", menu: "補內容或存純文字", help: "補內容給待補的收藏，或存成新收藏" },
+  { command: "remove", menu: "移除待確認的項目", help: "移除待確認或未摘要的項目（已歸檔的請到 Notion 刪除）" },
+  { command: "read", menu: "閱讀收藏", help: "選重要度挑一則來讀，或救回放生的收藏；每天 08:00 也會推 3 則" },
+  { command: "weekly", menu: "查看每週彙整", help: "手動查看每週彙整" },
+  { command: "help", menu: "使用說明", help: "顯示這份說明" },
+];
+
+// ───────────── 其他訊息（功能性說明、狀態與提示；語意沿用，集中於此） ─────────────
+
+const msg = {
+  hint: (commandLine) => `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${commandLine}`,
+  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，點標籤與重要度後歸檔到 Notion\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖",
+  unknownCommand: "不認識這個指令。",
+  moved: "已移到下方（請用最新的那張卡）",
+  safe: { 已歸檔: "這筆已經歸檔了", 已取消: "這筆已取消收藏", 閱讀完畢: "這筆已經讀完了", 已放生: "這筆已經放生了" },
+  noSupplementDone: "這筆已經歸檔了，不能再補內容。",
+  noSupplement: "這筆目前不能補內容。",
+  archivedRemove: "已歸檔的項目請在 Notion 裡刪除。",
+  alreadySaved: (status, link) => `這則已經收藏過了，目前狀態：${status}。\n🔗 ${link}`,
+  failSummaryTail: (link) => `已先存成「未摘要」，內容沒有遺失。${link ? `\n🔗 ${link}` : ""}`,
+  fetchReason: (reason) => `原因：${reason}`,
+  downloadPhotoFail: "下載截圖失敗，請再傳一次。",
+  downloadImageFail: "下載圖片失敗，請再傳一次。",
+  supplementKeep: "原本的收藏保持不變。",
+  keepUnsummarized: "這筆仍維持「未摘要」，稍後可再從 /pending 重試。",
+  noPending: "目前沒有待確認的項目。",
+  pendingMore: (n) => `還有 ${n} 筆，處理後再查看`,
+  unsummarized: "［未摘要］",
+  removeWhich: "要移除哪一則？",
+  saveUsage: "請在 /save 後面接要存的內容，例如：/save 這是原文…",
+  tooManyLinks: (max, extra) => `一次最多處理 ${max} 個連結，多出來的 ${extra} 個請分開傳。`,
+  menuExpired: "這個選單已失效",
+  notFoundItem: "找不到那一筆收藏。",
+  notFoundThis: "找不到這筆收藏",
+  menuCancelled: "已取消。",
+  removeAsk: (title, link) => `確定不收藏這則？\n${title}\n🔗 ${link}`,
+  removeKept: "好的，已保留。",
+  alreadyCancelled: "這筆已經取消收藏了",
+  noSummaryYet: "這筆還沒有摘要，請按「重新摘要」",
+  resummarizing: "重新摘要中…",
+  alreadySummarized: "這筆已經摘要好了，請重新 /pending",
+  cardStale: "這則訊息已更新，請用最新的那則",
+  depthChanged: (label) => `已改成${label}`,
+  pasteOrScreenshot: (link) => `請用 /save 貼上原文文字，或傳截圖給我。\n🔗 ${link}`,
+
+  // 歸檔
+  archiveFail: (why) => `寫入 Notion 失敗了${why}（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次標籤或重要度按鈕重試。`,
+  archivedInfo: (tag, importance, depth, note) => `標籤：${tag}　重要度：${importance}　消化方式：${depth}${note}`,
+  archivedDropped: (names) => `\n（Notion 資料庫沒有「${names}」欄位，已略過、只存在 Bot 內；要同步請在 Notion 手動新增）`,
+
+  // 確認卡
+  summaryTruncated: "⚠️ 原文被截斷，可能不完整",
+  summaryIncomplete: "內容看起來不完整。請優先貼上原文文字（長按複製後用 /save 貼上，或回覆這則訊息），複製不到再傳截圖。",
+  summaryDepth: (label) => `消化方式已預選「${label}」，不對可按下方按鈕切換。`,
+  summaryChoose: "請選擇標籤與重要度（兩個都選好才會歸檔）：",
+  pendingMenuAsk: "這段內容要放到哪一則？",
+  pendingMenuNone: "（目前沒有待補內容的項目，可存成新收藏）",
+  untitled: "未命名",
+  untitledItem: "未命名收藏",
+  noLink: "［無連結］",
+
+  // 導讀卡
+  readingKeyPoints: "重點",
+  readingList: "清單／步驟",
+  readingCautions: "注意事項",
+  readingTooLong: "（內容過長已截斷，完整內容請在 Notion 看）",
+  inProgress: "🚧 進行中",
+
+  // 每日推播／深讀時段
+  deepInProgressHead: "🚧 上次挑的（進行中）",
+  deepCandidatesHead: (max) => `這次可以挑（重要度高→收藏最早，最多 ${max} 則）`,
+  deepFoot: (max) => `點標題展開導讀卡；進行中最多 ${max} 則。`,
+  deepFullToast: (max) => `進行中已有 ${max} 則，先替舊的決定去向`,
+  deepFullHint: "請先替舊的決定去向（✅ 看完了／🫳 放生；⏭ 下次再說會保留進行中）：",
+  snoozeKeepsProgress: "這則還留在進行中。",
+  quickGone: "這筆已改成快讀，不在深讀清單了",
+  onlyDeepProgress: "只有深讀可以設為進行中",
+  progressSet: "已設為進行中",
+  progressAlready: "本來就在進行中",
+
+  // /read
+  readNoneAll: "目前沒有待閱讀的收藏。",
+  readOnlyReleased: "待讀的都清空了，想回頭看放生的就點下面。",
+  readNoneDepth: (label) => `目前沒有待閱讀的${label}收藏。`,
+  readLevelAsk: (label, total) => `${label}：要讀哪一級的收藏？（${total} 則）`,
+  readLevelNone: (label, level) => `${label}重要度「${level}」目前沒有待閱讀的收藏。`,
+  readLevelHead: (label, level) => `${label}重要度「${level}」待閱讀（收藏最早的在前）：`,
+  releasedNone: "目前沒有放生的收藏。",
+  releasedHead: "已放生（最近放生的在前），點一下可救回待閱讀：",
+  pageLine: (page, pages, total) => `第 ${page}／${pages} 頁，共 ${total} 則`,
+  revivedAlready: "這筆已經在待閱讀了",
+  revivedCant: "這筆不能救回",
+  revivedToast: "已救回待閱讀",
+  revived: (title) => `↩️ 已救回待閱讀\n${title}`,
+  reviveFail: "救回時 Notion 沒有回應成功，這筆還是放生狀態。請稍後再從 /read 的「已放生」重試。",
+  notionNoUpdate: "Notion 沒有更新成功",
+  stale: { 閱讀完畢: "這筆已經讀完了", 已取消: "這筆已取消收藏", 已放生: "這筆已經放生了" },
+  notReadable: "這筆還不能閱讀",
+  pushExpired: "這張推播卡已經過期，請用最新的那張",
+  finishFail: {
+    rd: "標記看完時 Notion 沒有回應成功，這筆還是待閱讀，沒有遺失。請稍後再按一次「✅ 看完了」。",
+    rr: "放生時 Notion 沒有回應成功，這筆還是待閱讀，沒有遺失。請稍後再按一次「🫳 放生」。",
+  },
+
+  // 編輯面板
+  editHint: "✏️ 編輯中：選好後按「💾 儲存」才會寫入",
+  editPending: (list) => `✏️ 編輯中，尚未儲存：${list}`,
+  editImportance: (v) => `重要度 ${v}`,
+  editNoChange: "沒有變更",
+  editSaved: "已儲存",
+  editFail: (why) => `儲存時 Notion 沒有回應成功${why}，這筆維持原本的設定，沒有遺失；你選的內容還留在編輯面板上，請稍後再按一次「💾 儲存」。`,
+
+  // /sort（owner）
+  sortNone: (all, note) => `沒有需要${all ? "重判" : "補標"}的項目${all ? "（已歸檔的收藏都已用新準則判過）" : "（已歸檔的收藏都已有消化方式）"}。${note}`,
+  sortSkipNote: (n) => `（另有 ${n} 則你手動改過，已跳過）`,
+  sortStart: (all, n, total) => `開始${all ? "重判" : "判斷"} ${n} 則已歸檔收藏的消化方式（共 ${total} 則待處理），請稍候…`,
+  sortDone: (all, quick, deep, diff) => `消化方式${all ? "重判" : "補標"}完成：⚡ 快讀 ${quick} 則、📖 深讀 ${deep} 則${diff ? `（其中 ${diff} 則和原本不同）` : ""}`,
+  sortFailed: (n) => `判斷失敗 ${n} 則，維持原狀，沒有遺失。`,
+  sortLeft: (left, cmd) => (left > 0 ? `還剩 ${left} 則，需要再打一次 ${cmd}。` : "全部處理完了，不用再打。"),
+  sortFix: "判斷不準的話，用 /read 展開那則，按「✏️ 編輯」修正。",
+  sortWas: (d) => `［原${d}］`,
+
+  // 每週彙整
+  digestTitle: "📬 每週收藏彙整",
+  digestPending: (n) => `待確認：${n} 筆`,
+  digestUnread: (n, delta) => `待閱讀 ${n} 則（比上週 ${delta}）`,
+  digestRateNone: (label, follow) => `${label}：—（本週沒有新增；看完＋放生 ${follow} 則）`,
+  digestRate: (label, rate, follow, added) => `${label}：${rate}%（看完＋放生 ${follow}／新增 ${added}）`,
+  digestQuickLabel: "⚡ 快讀本週有下文率",
+  digestDeep: (unread, sessions, followed) => `📖 深讀：待讀 ${unread} 則；本週有挑的時段 ${sessions} 個，其中挑中的都有下文 ${followed} 個`,
+  digestInProgressNone: "進行中：無",
+  digestInProgressHead: "進行中：",
+  digestNoNew: "本週沒有新歸檔的項目。",
+  digestNewHead: (n) => `本週新增 ${n} 筆`,
+  digestTag: (tag) => `標籤：${tag}`,
+  digestLowNoNew: "本週沒有新收藏。",
+
+  // 錯誤
+  unexpected: persona.glitch,
+  geminiBusy: persona.glitch,
+  geminiPayment: "AI 摘要服務額度不足，需要付費方案，請檢查帳號。",
+};
+
+export const COPY = { persona, buttons, commands, msg };
+
+// ───────────── 命名呼叫（呼叫端用） ─────────────
+
+export const confirmOpen = () => say("confirmOpen", persona.confirmOpen);
+export const archived = () => say("archived", persona.archived);
+export const feedbackRead = () => say("read", persona.read);
+export const feedbackRelease = () => say("release", persona.release);
+export const feedbackSnooze = () => say("snooze", persona.snooze);
+export const dayDone = (n = 3) => say("dayDone", persona.dayDone, n);
+/** 每日 08:00 開場（依台灣日期輪替，連續兩天不同句） */
+export const dailyOpen = (n, now = new Date()) => sayBy(persona.dailyOpen, dayOrdinal(now), n);
+/** 深讀時段開場（依時段序號輪替） */
+export const deepOpen = (now = new Date()) => sayBy(persona.deepOpen, sessionOrdinal(now));
+/** 週日彙整開場：處理數 ≥ 1 為有進度，否則低能量週 */
+export const weeklyOpen = (read, drop, now = new Date()) => {
+  const total = read + drop;
+  return total >= 1 ? sayBy(persona.weeklyProgress, weekOrdinal(now), total, read, drop) : sayBy(persona.weeklyLow, weekOrdinal(now));
+};
