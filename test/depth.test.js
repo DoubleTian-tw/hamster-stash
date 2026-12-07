@@ -3,7 +3,7 @@ import { handleUpdate } from "../src/handler.js";
 import { runScheduled } from "../src/scheduled.js";
 import { buildDigest } from "../src/digest.js";
 import { normalize, classifyDepth, composeDepthInput, GeminiError, SCHEMA, SYS } from "../src/gemini.js";
-import { archiveToNotion, notionDepthSupported } from "../src/notion.js";
+import { archiveToNotion, notionDepthSupported, notionCheck } from "../src/notion.js";
 import { keyboard, formatReading } from "../src/telegram.js";
 import { MENU_COMMANDS } from "../src/commands.js";
 import * as dbm from "../src/db.js";
@@ -754,5 +754,64 @@ describe("預設依賴（正式環境走的組合）", () => {
     await handleUpdate(cb(`ev:${id}:r:d00`), env);
     expect(row(db, id)).toMatchObject({ importance: "高", depth: "深讀" });
     expect(calls.some((u) => u.includes("api.notion.com/v1/pages/pg-9"))).toBe(true);
+  });
+});
+
+describe("/notioncheck 與 Notion 錯誤說明", () => {
+  const SECRET = "ntn_TOPSECRET999";
+  const env = (db, extra = {}) => ({ ...ENV(db), NOTION_TOKEN: SECRET, NOTION_DATA_SOURCE_ID: "42946025-8e55-81ec-a055-000b44e31aa4", ...extra });
+  const res = (status, j) => ({ ok: status < 400, status, text: async () => JSON.stringify(j), json: async () => j });
+  const routes = (map) => vi.stubGlobal("fetch", vi.fn(async (url) => { const u = String(url); for (const [k, v] of Object.entries(map)) if (u.endsWith(k)) return v; throw new Error("unexpected " + u); }));
+  it("不在指令選單；非 owner 無效", async () => {
+    expect(MENU_COMMANDS.some((c) => c.command === "notioncheck")).toBe(false);
+    const db = makeDb(), d = makeDeps({ notionCheck: vi.fn(async () => "x") });
+    await handleUpdate({ message: { message_id: 1, from: { id: 7 }, chat: { id: 7 }, text: "/notioncheck" } }, env(db), d);
+    expect(d.sent).toHaveLength(0); expect(d.notionCheck).not.toHaveBeenCalled();
+  });
+  it("三項都正常：token 有效含 integration 名稱、欄位清單與「消化方式」有無、ID 前 8 後 4 且相符；不輸出 token 或完整 ID", async () => {
+    routes({ "/v1/users/me": res(200, { name: "囤囤鼠", object: "user" }), "/v1/data_sources/42946025-8e55-81ec-a055-000b44e31aa4": res(200, { properties: { 標題: { type: "title" }, 狀態: { type: "select" } } }) });
+    const db = makeDb(), d = makeDeps();
+    await handleUpdate(msg("/notioncheck"), env(db), d);
+    const t = d.sent[0].text;
+    expect(t).toContain("a) token：有效"); expect(t).toContain("囤囤鼠");
+    expect(t).toContain("標題（title）"); expect(t).toContain("狀態（select）"); expect(t).toContain("「消化方式」select 欄位：沒有");
+    expect(t).toContain("42946025…31aa4".replace("…31aa4", "…1aa4")); expect(t).toContain("相符"); expect(t).not.toContain("不相符");
+    expect(t).not.toContain(SECRET); expect(t).not.toContain("42946025-8e55");
+  });
+  it("有「消化方式」select 欄位 → 顯示有", async () => {
+    routes({ "/v1/users/me": res(200, { name: "x" }), "/v1/data_sources/42946025-8e55-81ec-a055-000b44e31aa4": res(200, { properties: { 消化方式: { type: "select" } } }) });
+    expect(await notionCheck(env(makeDb()))).toContain("「消化方式」select 欄位：有");
+  });
+  it("token 無效（401）與 data source 找不到（404）：各一行含 HTTP 狀態、code、message 前 150 字，secret 已遮蔽；ID 不相符", async () => {
+    const long = "Could not find data source with ID. " + "x".repeat(300) + ` ${SECRET}`;
+    routes({ "/v1/users/me": res(401, { code: "unauthorized", message: `API token is invalid. ${SECRET}` }), "/v1/data_sources/aaaaaaaa-0000-0000-0000-00000000bbbb": res(404, { code: "object_not_found", message: long }) });
+    const t = await notionCheck(env(makeDb(), { NOTION_DATA_SOURCE_ID: "aaaaaaaa-0000-0000-0000-00000000bbbb" }));
+    const [a, b, c] = t.split("\n").slice(1).filter((l) => !l.startsWith("   "));
+    expect(a).toContain("HTTP 401"); expect(a).toContain("code：unauthorized"); expect(a).toContain("[redacted]");
+    expect(b).toContain("HTTP 404"); expect(b).toContain("code：object_not_found");
+    expect(b.split("message：")[1].length).toBeLessThanOrEqual(150);
+    expect(c).toContain("aaaaaaaa…bbbb"); expect(c).toContain("不相符");
+    expect(t).not.toContain(SECRET);
+  });
+  it("網路錯誤／逾時也各自一行；沒設定 token 或 ID 會直接說明", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw Object.assign(new Error("t"), { name: "TimeoutError" }); }));
+    const t = await notionCheck(env(makeDb()));
+    expect(t).toContain("code：timeout");
+    const t2 = await notionCheck({});
+    expect(t2).toContain("未設定 NOTION_TOKEN"); expect(t2).toContain("未設定 NOTION_DATA_SOURCE_ID");
+  });
+  it("歸檔失敗訊息帶 Notion 狀態碼、code、message 前 100 字（secret 已遮蔽），狀態維持待確認", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => res(404, { code: "object_not_found", message: `Could not find database. ${"y".repeat(300)} ${SECRET}` })));
+    const out = await archiveToNotion({ NOTION_TOKEN: SECRET, NOTION_DATA_SOURCE_ID: "ds" }, { title: "T", selected_tag: "其他", importance: "高", url: "u" }).catch((e) => e);
+    expect(out.status).toBe(404); expect(out.code).toBe("object_not_found"); expect(out.apiMessage).not.toContain(SECRET);
+    const { db, d } = setup({ summarize: async () => R(), archive: async () => { throw out; } });
+    await send(db, d, msg("看這個 https://example.com/z"));
+    const id = db.raw.prepare("SELECT id FROM items").get().id;
+    await send(db, d, cb(`t:${id}:0`, 101)); await send(db, d, cb(`p:${id}:高`, 101));
+    const t = d.sent.at(-1).text;
+    expect(t).toContain("Notion 回應 404"); expect(t).toContain("code：object_not_found"); expect(t).toContain("message：Could not find database.");
+    expect(t.split("message：")[1].split("（資料")[0].length).toBeLessThanOrEqual(100 + 4);
+    expect(t).not.toContain(SECRET);
+    expect(row(db, id).status).toBe("待確認");
   });
 });

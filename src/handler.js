@@ -2,13 +2,13 @@ import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
 import { summarize, classifyDepth, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip } from "./telegram.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
-import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects } from "./notion.js";
+import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects, describeNotionError, notionCheck } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
 import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent, syncDepthToNotion } from "./reading.js";
 export { notionUrlOf } from "./reading.js";
 
-const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelects: setNotionSelects });
+const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelects: setNotionSelects, notionCheck });
 
 const MAX_LINKS = 3;
 export const HINT = `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${COMMAND_LINE}`;
@@ -179,6 +179,7 @@ async function handleMessage(msg, env, d) {
       return void (await d.tg.sendMessage(chat, body, { reply_markup: { inline_keyboard: kb } }));
     }
     if (name === "read") return handleReadCommand(env, d, chat);
+    if (name === "notioncheck") return void (await d.tg.sendMessage(chat, await (d.notionCheck ?? notionCheck)(env))); // 只有 owner 能用，不列在選單
     if (name === "sort") return sortDepth(env, d, chat, /^all$/i.test(arg)); // 只有 owner 能用（handleUpdate 已擋其他人），不列在選單
     if (name === "weekly") { // 與週日 cron 同一個彙整函式，只推訊息（先同步 Notion 狀態）
       await safeSync(env, d);
@@ -268,7 +269,7 @@ async function archive(env, d, item, chat) {
   const res = await d.archive(env, item).then((r) => r, (e) => ((archiveErr = e), null));
   if (!res) {
     // 只回狀態碼與 Notion 點名的屬性名稱（不含 secret）
-    const why = archiveErr?.status ? `（Notion 回應 ${archiveErr.status}${archiveErr.props?.length ? `，問題出在屬性：${archiveErr.props.join("、")}` : ""}）` : "";
+    const why = archiveErr?.status ? `（${describeNotionError(archiveErr)}）` : "";
     console.error(JSON.stringify({ ev: "archive_error", status: archiveErr?.status ?? null, props: archiveErr?.props ?? [] }));
     await d.tg.sendMessage(chat, `寫入 Notion 失敗了${why}（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次標籤或重要度按鈕重試。`);
     return;

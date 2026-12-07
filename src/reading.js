@@ -1,6 +1,6 @@
 import * as db from "./db.js";
 import { formatReading, clip, TG_LIMIT } from "./telegram.js";
-import { itemTitle } from "./notion.js";
+import { itemTitle, describeNotionError } from "./notion.js";
 import { TAGS } from "./gemini.js";
 
 const LEVELS = ["高", "中", "低"];
@@ -422,10 +422,9 @@ async function saveEdit(item, ctx, code, cb, env, d, chat, msgId) {
     try {
       await d.setSelects(env, item.notion_page_id, selects);
     } catch (e) {
-      const props = e?.props?.length ? `，問題出在屬性：${e.props.join("、")}` : "";
       console.error(JSON.stringify({ ev: "edit_error", props: Object.keys(selects), status: e?.status ?? null }));
       await d.tg.answerCallback(cb.id, "Notion 沒有更新成功");
-      return void (await d.tg.sendMessage(chat, `儲存時 Notion 沒有回應成功${e?.status ? `（${e.status}${props}）` : ""}，這筆維持原本的設定，沒有遺失；你選的內容還留在編輯面板上，請稍後再按一次「💾 儲存」。`));
+      return void (await d.tg.sendMessage(chat, `儲存時 Notion 沒有回應成功${e?.status ? `（${describeNotionError(e)}）` : ""}，這筆維持原本的設定，沒有遺失；你選的內容還留在編輯面板上，請稍後再按一次「💾 儲存」。`));
     }
   }
   const fields = {};

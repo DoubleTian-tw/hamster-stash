@@ -120,13 +120,81 @@ const KNOWN_PROPS = [...OPTIONAL_PROPS, "標題", "狀態"];
 export const propsInMessage = (msg) => KNOWN_PROPS.filter((n) => String(msg || "").includes(n));
 
 /** 拋出帶 status、props（點名的屬性）、detail（已遮蔽 secret 的前 200 字）的錯誤；日誌只記狀態碼與屬性名稱 */
+/** 遮蔽 token 與 secret_／ntn_ 開頭的字串 */
+const redact = (env, text) => {
+  let t = String(text ?? "");
+  for (const secret of [env.NOTION_TOKEN].filter(Boolean)) t = t.split(secret).join("[redacted]");
+  return t.replace(/\b(secret_|ntn_)[A-Za-z0-9_-]+/g, "[redacted]");
+};
+
+/** 解析 Notion 錯誤本體 { code, message }；不是 JSON 時整段當 message */
+function parseNotionError(env, raw) {
+  const text = redact(env, raw);
+  try { const j = JSON.parse(text); return { code: typeof j.code === "string" ? j.code : null, message: typeof j.message === "string" ? j.message : text }; } catch { return { code: null, message: text }; }
+}
+
+/** 拋出帶 status、code、apiMessage（Notion 的 message，已遮蔽 secret）、props（點名的屬性）、detail 的錯誤；日誌只記狀態碼、code 與屬性名稱 */
 async function notionFail(env, res) {
-  let detail = (await res.text().catch(() => "")).slice(0, 200);
-  for (const secret of [env.NOTION_TOKEN].filter(Boolean)) detail = detail.split(secret).join("[redacted]");
-  detail = detail.replace(/\b(secret_|ntn_)[A-Za-z0-9_-]+/g, "[redacted]");
+  const raw = (await res.text().catch(() => "")).slice(0, 600);
+  const detail = redact(env, raw).slice(0, 200);
+  const { code, message } = parseNotionError(env, raw);
   const props = propsInMessage(detail);
-  console.error(JSON.stringify({ ev: "notion_error", status: res.status, props }));
-  throw Object.assign(new Error(`notion ${res.status} ${detail}`), { status: res.status, props, detail });
+  console.error(JSON.stringify({ ev: "notion_error", status: res.status, code, props }));
+  throw Object.assign(new Error(`notion ${res.status} ${detail}`), { status: res.status, code, apiMessage: message.slice(0, 200), props, detail });
+}
+
+/** 給 owner 看的錯誤說明：狀態碼、Notion code、message 前 N 字（不含 secret） */
+export function describeNotionError(e, max = 100) {
+  if (!e?.status) return "";
+  const parts = [`Notion 回應 ${e.status}`];
+  if (e.code) parts.push(`code：${e.code}`);
+  if (e.apiMessage) parts.push(`message：${String(e.apiMessage).slice(0, max)}`);
+  if (e.props?.length) parts.push(`屬性：${e.props.join("、")}`);
+  return parts.join("，");
+}
+
+// ---- /notioncheck：不看 secret，由 Worker 自己對 Notion 做三項診斷 ----
+/** owner 確認的 data source ID（不是機密）；診斷時只回「相符／不相符」 */
+export const EXPECTED_DATA_SOURCE_ID = "42946025-8e55-81ec-a055-000b44e31aa4";
+const normId = (v) => String(v ?? "").replace(/-/g, "").toLowerCase();
+
+async function probe(env, path) {
+  try {
+    const res = await notionFetch(env, `${api(env)}${path}`, "GET");
+    const raw = await res.text().catch(() => "");
+    let json = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok) return { ok: true, status: res.status, json };
+    const { code, message } = parseNotionError(env, raw);
+    return { ok: false, status: res.status, code, message: message.slice(0, 150) };
+  } catch (e) {
+    return { ok: false, status: 0, code: e?.name === "TimeoutError" ? "timeout" : "network_error", message: "" };
+  }
+}
+
+const failLine = (r) => `HTTP ${r.status || "—"}${r.code ? `，code：${r.code}` : ""}${r.message ? `，message：${r.message}` : ""}`;
+
+/** 回傳診斷訊息（每項一行）。不輸出 token 或完整 ID */
+export async function notionCheck(env) {
+  const id = String(env.NOTION_DATA_SOURCE_ID ?? "").trim();
+  const lines = ["🔎 Notion 診斷"];
+  if (!env.NOTION_TOKEN) lines.push("a) token：未設定 NOTION_TOKEN");
+  else {
+    const me = await probe(env, "/v1/users/me");
+    lines.push(me.ok ? `a) token：有效（HTTP ${me.status}），integration 名稱：${me.json?.name ?? me.json?.bot?.workspace_name ?? "（未回傳）"}` : `a) token：不可用 → ${failLine(me)}`);
+  }
+  if (!id) lines.push("b) data source：未設定 NOTION_DATA_SOURCE_ID");
+  else {
+    const ds = await probe(env, `/v1/data_sources/${id}`);
+    if (ds.ok) {
+      const props = Object.entries(ds.json?.properties ?? {}).map(([n, v]) => `${n}（${v?.type ?? "?"}）`);
+      const has = ds.json?.properties?.[NOTION_DEPTH_PROP]?.type === "select";
+      lines.push(`b) data source：可存取（HTTP ${ds.status}）`, `   欄位：${props.join("、") || "（沒有）"}`, `   「消化方式」select 欄位：${has ? "有" : "沒有（只存 Bot，Notion 不同步）"}`);
+    } else lines.push(`b) data source：不可用 → ${failLine(ds)}`);
+  }
+  const head = id ? `${id.slice(0, 8)}…${id.slice(-4)}` : "（空）";
+  lines.push(`c) NOTION_DATA_SOURCE_ID：${head}；與預期值${normId(id) === normId(EXPECTED_DATA_SOURCE_ID) ? "相符" : "不相符"}`);
+  return lines.join("\n");
 }
 
 const notionFetch = (env, url, method, body) =>
