@@ -111,7 +111,7 @@ describe("notion", () => {
     const f = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: "p1" }) });
     vi.stubGlobal("fetch", f);
     const id = await archiveToNotion({ NOTION_TOKEN: "n", NOTION_DATA_SOURCE_ID: "d" }, { title: "T", url: "https://u", one_liner: "S", selected_tag: "其他", importance: "高" });
-    expect(id).toEqual({ id: "p1", url: null });
+    expect(id).toEqual({ id: "p1", url: null, dropped: [] });
     const body = JSON.parse(f.mock.calls[0][1].body);
     expect(body.parent).toEqual({ type: "data_source_id", data_source_id: "d" });
     expect(f.mock.calls[0][1].headers["Notion-Version"]).toBe("2026-12-01");

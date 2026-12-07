@@ -65,9 +65,10 @@ export async function setNotionDepth(env, pageId, depth) {
   if (!res.ok) await notionFail(env, res);
 }
 
-/** 更新頁面的某個 select 屬性（重要度、標籤）；失敗拋錯，由呼叫端決定是否改 D1 */
-export async function setNotionSelect(env, pageId, prop, name) {
-  const res = await notionFetch(env, `${api(env)}/v1/pages/${pageId}`, "PATCH", { properties: { [prop]: { select: { name } } } });
+/** 一次更新頁面的多個 select 屬性（{ 重要度: "高", 標籤: "其他" }）；失敗拋錯，由呼叫端決定是否改 D1 */
+export async function setNotionSelects(env, pageId, selects) {
+  const properties = Object.fromEntries(Object.entries(selects).map(([k, name]) => [k, { select: { name } }]));
+  const res = await notionFetch(env, `${api(env)}/v1/pages/${pageId}`, "PATCH", { properties });
   if (!res.ok) await notionFail(env, res);
 }
 
@@ -83,22 +84,49 @@ export async function archiveToNotion(env, item) {
   };
   if (item.url) props.連結 = { url: item.url };
   if (item.depth && (await notionDepthSupported(env))) props[NOTION_DEPTH_PROP] = { select: { name: item.depth } };
-  const res = await fetch(`${api(env)}/v1/pages`, {
+  const create = (properties) => fetch(`${api(env)}/v1/pages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${env.NOTION_TOKEN}`, "Notion-Version": "2026-12-01", "content-type": "application/json" },
-    body: JSON.stringify({ parent: { type: "data_source_id", data_source_id: env.NOTION_DATA_SOURCE_ID }, properties: props, children: buildChildren(item) }),
+    body: JSON.stringify({ parent: { type: "data_source_id", data_source_id: env.NOTION_DATA_SOURCE_ID }, properties, children: buildChildren(item) }),
     signal: AbortSignal.timeout(15000),
   });
+  let res = await create(props);
+  const dropped = [];
+  if (res.status === 400) {
+    // 資料庫缺屬性（例如沒有「消化方式」欄位）或型別不符：把 Notion 點名的選填屬性拿掉重試一次，其他屬性照常寫入。
+    // 沒點名任何屬性時，若有帶「消化方式」就先當它是原因（欄位檢查可能不準）。
+    const detail = await res.text().catch(() => "");
+    res = { ok: false, status: 400, text: async () => detail }; // 本體只能讀一次，保留給最後失敗時的錯誤訊息
+    let names = propsInMessage(detail).filter((n) => OPTIONAL_PROPS.includes(n) && n in props);
+    if (!names.length && NOTION_DEPTH_PROP in props) names = [NOTION_DEPTH_PROP];
+    if (names.length) {
+      const rest = { ...props };
+      for (const n of names) delete rest[n];
+      console.error(JSON.stringify({ ev: "notion_archive_retry", status: 400, dropped: names }));
+      dropped.push(...names);
+      res = await create(rest);
+    }
+  }
   if (!res.ok) await notionFail(env, res);
   const j = await res.json();
-  return { id: j.id, url: j.url || null };
+  return { id: j.id, url: j.url || null, dropped };
 }
 
+/** 可被拿掉重試的選填屬性；標題與狀態是歸檔的核心，缺了就該失敗 */
+export const OPTIONAL_PROPS = ["消化方式", "平台", "日期", "重要度", "標籤", "摘要", "連結"];
+const KNOWN_PROPS = [...OPTIONAL_PROPS, "標題", "狀態"];
+
+/** 錯誤訊息裡提到的已知屬性名稱（Notion 400 通常會點名不存在或型別不符的屬性） */
+export const propsInMessage = (msg) => KNOWN_PROPS.filter((n) => String(msg || "").includes(n));
+
+/** 拋出帶 status、props（點名的屬性）、detail（已遮蔽 secret 的前 200 字）的錯誤；日誌只記狀態碼與屬性名稱 */
 async function notionFail(env, res) {
   let detail = (await res.text().catch(() => "")).slice(0, 200);
   for (const secret of [env.NOTION_TOKEN].filter(Boolean)) detail = detail.split(secret).join("[redacted]");
   detail = detail.replace(/\b(secret_|ntn_)[A-Za-z0-9_-]+/g, "[redacted]");
-  throw Object.assign(new Error(`notion ${res.status} ${detail}`), { status: res.status });
+  const props = propsInMessage(detail);
+  console.error(JSON.stringify({ ev: "notion_error", status: res.status, props }));
+  throw Object.assign(new Error(`notion ${res.status} ${detail}`), { status: res.status, props, detail });
 }
 
 const notionFetch = (env, url, method, body) =>

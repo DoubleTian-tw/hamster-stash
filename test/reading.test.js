@@ -309,8 +309,8 @@ describe("/read", () => {
     expect(d.sent[1].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["高 (7)", "中 (0)", "低 (1)"]);
     await handleUpdate(cb("rl:q:高"), ENV(db), d);
     const list = d.sent[2];
-    expect(list.extra.reply_markup.inline_keyboard).toHaveLength(5);
-    expect(list.text).toContain("還有 2 筆");
+    expect(list.extra.reply_markup.inline_keyboard).toHaveLength(6); // 5 則＋下一頁
+    expect(list.text).toContain("第 1／2 頁，共 7 則");
     expect(list.text.indexOf("H6")).toBeLessThan(list.text.indexOf("H5")); // 最早（i=6 日期最早）在前
     await handleUpdate(cb(list.extra.reply_markup.inline_keyboard[0][0].callback_data), ENV(db), d);
     expect(d.sent[3].text).toContain("📖 H6");

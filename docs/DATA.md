@@ -99,12 +99,12 @@
 | `標題` | title | `itemTitle(item)` | 上限 100 字 |
 | `連結` | url | `items.url` | 有值才寫入 |
 | `摘要` | rich_text | `one_liner \|\| summary` | 上限 2000 字 |
-| `標籤` | select | `selected_tag` | 5 類固定選項；單篇編輯時先 PATCH 此欄位成功才改 D1 |
-| `重要度` | select | `importance` | `高`／`中`／`低`；單篇編輯時先 PATCH 此欄位成功才改 D1 |
+| `標籤` | select | `selected_tag` | 5 類固定選項；單篇編輯儲存時與重要度一次 PATCH，成功才改 D1 |
+| `重要度` | select | `importance` | `高`／`中`／`低`；單篇編輯儲存時與標籤一次 PATCH，成功才改 D1 |
 | `狀態` | select | `已歸檔`／`閱讀完畢`／`放生` | 歸檔寫 `已歸檔`；點「看完了」PATCH 為 `閱讀完畢`；點「放生」PATCH 為 `放生`；救回 PATCH 回 `已歸檔`。「放生」選項於第一次寫入時由 Notion 自動新增（需 Integration 有資料庫寫入權限，否則請手動新增此選項） |
 | `日期` | date | 歸檔當天 | `Asia/Taipei`（`YYYY-MM-DD`） |
 | `平台` | select | `platform` | `Threads`／`IG`／`FB`／`其他` |
-| `消化方式` | select（選填） | `depth` | `快讀`／`深讀`。**只有資料庫已有此欄位才寫入**（歸檔、切換、補標時；以 `GET data_sources/{id}` 檢查欄位存在且型別為 select），沒有就略過；Bot 不建立欄位 |
+| `消化方式` | select（選填，**需手動新增**，選項 `快讀`／`深讀`） | `depth` | **只有資料庫已有此欄位才寫入**（歸檔、編輯、補標時；以 `GET data_sources/{id}` 檢查欄位存在且型別為 select），沒有就只存 D1；Bot 不建立欄位。建頁被 400 點名（或疑似）此欄位時，會拿掉它重試一次，歸檔不失敗 |
 
 - **頁面內文區塊順序（單頁上限 100 blocks）**：
   1. 若 `is_truncated = 1`：段落 `⚠️ 原文被截斷，可能不完整`

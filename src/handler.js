@@ -2,13 +2,13 @@ import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
 import { summarize, classifyDepth, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip } from "./telegram.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
-import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelect } from "./notion.js";
+import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
 import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent, syncDepthToNotion } from "./reading.js";
 export { notionUrlOf } from "./reading.js";
 
-const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelect: setNotionSelect });
+const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelects: setNotionSelects });
 
 const MAX_LINKS = 3;
 export const HINT = `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${COMMAND_LINE}`;
@@ -264,16 +264,22 @@ async function sortDepth(env, d, chat, all) {
 async function archive(env, d, item, chat) {
   // 舊的待確認項目（上線前建立）沒有消化方式：視同快讀，歸檔時一併補上
   if (!db.isDepth(item.depth)) { item.depth = db.DEPTH.QUICK; await db.update(env.DB, item.id, { depth: item.depth }); }
-  const res = await d.archive(env, item).then((r) => r, () => null);
+  let archiveErr = null;
+  const res = await d.archive(env, item).then((r) => r, (e) => ((archiveErr = e), null));
   if (!res) {
-    await d.tg.sendMessage(chat, "寫入 Notion 失敗了（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次標籤或重要度按鈕重試。");
+    // 只回狀態碼與 Notion 點名的屬性名稱（不含 secret）
+    const why = archiveErr?.status ? `（Notion 回應 ${archiveErr.status}${archiveErr.props?.length ? `，問題出在屬性：${archiveErr.props.join("、")}` : ""}）` : "";
+    console.error(JSON.stringify({ ev: "archive_error", status: archiveErr?.status ?? null, props: archiveErr?.props ?? [] }));
+    await d.tg.sendMessage(chat, `寫入 Notion 失敗了${why}（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次標籤或重要度按鈕重試。`);
     return;
   }
   const page = typeof res === "string" ? { id: res, url: null } : res;
+  const dropped = page.dropped ?? [];
+  const droppedNote = dropped.length ? `\n（Notion 資料庫沒有「${dropped.join("」「")}」欄位，已略過、只存在 Bot 內；要同步請在 Notion 手動新增）` : "";
   const fields = { status: db.STATUS.DONE, notion_page_id: page.id, notion_url: page.url || `https://www.notion.so/${String(page.id).replace(/-/g, "")}` };
   await db.update(env.DB, item.id, fields);
   await logEvent(env, item.id, db.EVENT.ARCHIVED, db.SOURCE.MANUAL);
-  await d.tg.sendMessage(chat, `✅ 已歸檔到 Notion\n標籤：${item.selected_tag}　重要度：${item.importance}　消化方式：${db.depthLabel(item.depth)}`, { reply_markup: doneButtons({ ...item, ...fields }) });
+  await d.tg.sendMessage(chat, `✅ 已歸檔到 Notion\n標籤：${item.selected_tag}　重要度：${item.importance}　消化方式：${db.depthLabel(item.depth)}${droppedNote}`, { reply_markup: doneButtons({ ...item, ...fields }) });
 }
 
 async function handleMenuCallback(kind, pid, arg, cb, env, d) {
@@ -356,7 +362,7 @@ async function handleCallback(cb, env, d) {
     return void (await d.tg.sendMessage(cb.message.chat.id, HELP));
   }
   if (["s", "sn", "sc"].includes(kind)) return handleMenuCallback(kind, a, b, cb, env, d);
-  if (["rt", "rl", "rx", "rv", "rd", "rr", "sk", "sb", "sd", "rb", "ip", "dv", "dt", "ed", "eu", "ex", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d, c);
+  if (["rt", "rl", "rx", "rv", "rd", "rr", "sk", "sb", "sd", "rb", "ip", "dv", "dt", "ed", "eu", "ev", "ex", "rp", "rq", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d, c);
   if (["pc", "rs"].includes(kind)) return handlePendingCallback(kind, a, cb, env, d);
   if (["rm", "rmy", "rmn"].includes(kind)) return handleRemoveCallback(kind, a, cb, env, d);
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;

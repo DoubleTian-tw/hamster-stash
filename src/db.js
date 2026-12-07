@@ -105,11 +105,11 @@ export const nextToRead = async (db) => (await nextToReadList(db, 1))[0] ?? null
 export const clearPushCards = (db) => db.prepare("UPDATE items SET push_message_id=NULL WHERE push_message_id IS NOT NULL").run();
 
 /** 已放生清單（最近放生在前；以事件時間排序，沒有事件者排後） */
-export const listReleased = async (db, limit = 5) =>
-  (await db.prepare("SELECT i.*, (SELECT MAX(created_at) FROM events e WHERE e.item_id=i.id AND e.type='released') AS released_at FROM items i WHERE i.status=? ORDER BY released_at IS NULL, released_at DESC, i.id DESC LIMIT ?").bind(STATUS.RELEASED, limit).all()).results;
+export const listReleased = async (db, limit = 5, offset = 0) =>
+  (await db.prepare("SELECT i.*, (SELECT MAX(created_at) FROM events e WHERE e.item_id=i.id AND e.type='released') AS released_at FROM items i WHERE i.status=? ORDER BY released_at IS NULL, released_at DESC, i.id DESC LIMIT ? OFFSET ?").bind(STATUS.RELEASED, limit, offset).all()).results;
 
-export const listUnreadByImportance = async (db, level, limit = 5, depth = DEPTH.QUICK) =>
-  (await db.prepare(`SELECT * FROM items WHERE status=? AND importance=? AND ${DEPTH_SQL[depth]} ORDER BY created_at, id LIMIT ?`).bind(STATUS.DONE, level, limit).all()).results;
+export const listUnreadByImportance = async (db, level, limit = 5, depth = DEPTH.QUICK, offset = 0) =>
+  (await db.prepare(`SELECT * FROM items WHERE status=? AND importance=? AND ${DEPTH_SQL[depth]} ORDER BY created_at, id LIMIT ? OFFSET ?`).bind(STATUS.DONE, level, limit, offset).all()).results;
 
 /** { 高: n, 中: n, 低: n }（只算三級；指定消化方式） */
 export async function countUnreadByImportance(db, depth = DEPTH.QUICK) {
