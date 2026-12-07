@@ -57,7 +57,7 @@ GEMINI_API_KEY=... node scripts/regression.mjs --image-dir <圖片資料夾>
 
 ## 部署與 Webhook 設定
 
-> 目前 Cloudflare Worker 與 D1 名稱仍沿用 `collection-bot`（見 `wrangler.jsonc`），後續若正式更名部署再同步更新。
+> Worker 名稱為 `hamster-stash`；D1 資料庫沿用既有的 `collection-bot`（`database_id` 見 `wrangler.jsonc`），不需重建資料表。
 
 1. 在 Notion 依 [docs/DATA.md](./docs/DATA.md) 建立資料庫欄位，並於右上角 `⋯ → Connections` 加入 Integration。
 2. 套用 D1 migration、設定 Secrets 並部署：
