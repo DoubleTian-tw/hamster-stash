@@ -8,7 +8,9 @@ export function clip(s, n = TG_LIMIT) {
 }
 
 export function createTelegram(env) {
-  const base = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}`;
+  // TELEGRAM_API_BASE 僅供本機 wrangler dev 指向假 Telegram 伺服器走流程；正式環境不設定
+  const api = env.TELEGRAM_API_BASE || "https://api.telegram.org";
+  const base = `${api}/bot${env.TELEGRAM_BOT_TOKEN}`;
   async function call(method, body) {
     const res = await fetch(`${base}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const j = await res.json().catch(() => ({}));
@@ -24,7 +26,7 @@ export function createTelegram(env) {
     answerCallback: (id, text) => call("answerCallbackQuery", { callback_query_id: id, text }),
     async downloadPhoto(file_id) {
       const f = await call("getFile", { file_id });
-      const res = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${f.file_path}`);
+      const res = await fetch(`${api}/file/bot${env.TELEGRAM_BOT_TOKEN}/${f.file_path}`);
       if (!res.ok) throw new Error("telegram file " + res.status);
       const buf = new Uint8Array(await res.arrayBuffer());
       let bin = "";

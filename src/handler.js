@@ -2,13 +2,13 @@ import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
 import { summarize, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip } from "./telegram.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
-import { archiveToNotion, markRead, syncFromNotion, itemTitle } from "./notion.js";
+import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
-import { doneButtons, handleReadingCallback, handleReadCommand, safeSync } from "./reading.js";
+import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent } from "./reading.js";
 export { notionUrlOf } from "./reading.js";
 
-const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, fetchPage, archive: archiveToNotion, markRead, sync: (e) => syncFromNotion(e, e.DB) });
+const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB) });
 
 const MAX_LINKS = 3;
 export const HINT = `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${COMMAND_LINE}`;
@@ -25,13 +25,19 @@ ${COMMAND_LINE}`;
 const START_KB = { inline_keyboard: [[{ text: "看全部指令", callback_data: "help" }]] };
 const CLEAR = { inline_keyboard: [] };
 const MOVED = "已移到下方（請用最新的那張卡）";
-const SAFE = { [db.STATUS.DONE]: "這筆已經歸檔了", [db.STATUS.CANCELLED]: "這筆已取消收藏" };
+const SAFE = { [db.STATUS.DONE]: "這筆已經歸檔了", [db.STATUS.CANCELLED]: "這筆已取消收藏", [db.STATUS.READ]: "這筆已經讀完了", [db.STATUS.RELEASED]: "這筆已經放生了" };
 const NO_SUPPLEMENT_DONE = "這筆已經歸檔了，不能再補內容。";
 const ARCHIVED_REMOVE = "已歸檔的項目請在 Notion 裡刪除。";
 
 const tpe = (iso) => new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
 
 const rmButton = (id) => [{ text: "🗑 不收藏", callback_data: `rm:${id}` }];
+
+/** 呼叫 Gemini 前記一筆 summarize_call（含失敗，用來估免費層用量） */
+async function callSummarize(env, d, itemId, content, image) {
+  await logEvent(env, itemId, db.EVENT.SUMMARIZE, db.SOURCE.MANUAL);
+  return d.summarize(env, content, image);
+}
 
 async function present(env, d, item, r) {
   await db.setResult(env.DB, item.id, r);
@@ -66,17 +72,21 @@ async function processLink(env, d, { chat, messageId, idx, url, ref }) {
   if (existing && ![db.STATUS.UNSUMMARIZED, db.STATUS.CANCELLED].includes(existing.status)) {
     return void (await d.tg.sendMessage(chat, `這則已經收藏過了（目前狀態：${existing.status}）。\n🔗 ${linkText(existing)}`));
   } else if (existing) {
-    // 先前失敗的「未摘要」或已取消的收藏：重用原紀錄並重置
+    // 先前失敗的「未摘要」或已取消的收藏：重用原紀錄並重置（已取消者重新收藏算一次 saved）
     await db.resetItem(env.DB, existing.id, url);
     item = await db.getItem(env.DB, existing.id);
-  } else item = await db.createItem(env.DB, { chat_id: chat, message_id: messageId, idx, url, original_url: url, url_norm: norm, platform: platformOf(url), raw_text: ref });
+    if (existing.status === db.STATUS.CANCELLED) await logEvent(env, item.id, db.EVENT.SAVED, db.SOURCE.MANUAL);
+  } else {
+    item = await db.createItem(env.DB, { chat_id: chat, message_id: messageId, idx, url, original_url: url, url_norm: norm, platform: platformOf(url), raw_text: ref });
+    if (item) await logEvent(env, item.id, db.EVENT.SAVED, db.SOURCE.MANUAL);
+  }
   if (!item) return; // 重複更新
   const page = await d.fetchPage(url);
   if (!page.ok && !ref) return failSummary(env, d, item, `抓不到這則連結的內容（${page.reason}）。你可以用 /save 貼上原文文字，或傳截圖給我。`);
   const content = composeContent(page, item.platform, ref);
   await db.update(env.DB, item.id, { raw_text: content });
   try {
-    await present(env, d, item, await d.summarize(env, content, null));
+    await present(env, d, item, await callSummarize(env, d, item.id, content, null));
   } catch (e) {
     await failSummary(env, d, item, friendlyGeminiError(e));
   }
@@ -93,9 +103,10 @@ async function newCollectionFromContent(env, d, { chat, messageId, content, file
   }
   const item = await db.createItem(env.DB, { chat_id: chat, message_id: messageId, idx: 0, platform: "其他", raw_text: content || null });
   if (!item) return;
+  await logEvent(env, item.id, db.EVENT.SAVED, db.SOURCE.MANUAL);
   try {
     const image = fileId ? await d.tg.downloadPhoto(fileId) : null;
-    await present(env, d, item, await d.summarize(env, content, image));
+    await present(env, d, item, await callSummarize(env, d, item.id, content, image));
   } catch (e) {
     await failSummary(env, d, item, e?.kind || e?.status ? friendlyGeminiError(e) : "下載圖片失敗，請再傳一次。");
   }
@@ -110,7 +121,7 @@ async function supplement(env, d, item, { text, fileId }) {
     try { image = await d.tg.downloadPhoto(fileId); } catch { return void (await d.tg.sendMessage(item.chat_id, "下載截圖失敗，請再傳一次。")); }
   }
   try {
-    const r = await d.summarize(env, combined, image);
+    const r = await callSummarize(env, d, item.id, combined, image);
     r.needsScreenshot = false; // 已補過，不再追問
     await db.update(env.DB, item.id, { raw_text: combined });
     await present(env, d, item, r);
@@ -209,6 +220,7 @@ async function archive(env, d, item, chat) {
   const page = typeof res === "string" ? { id: res, url: null } : res;
   const fields = { status: db.STATUS.DONE, notion_page_id: page.id, notion_url: page.url || `https://www.notion.so/${String(page.id).replace(/-/g, "")}` };
   await db.update(env.DB, item.id, fields);
+  await logEvent(env, item.id, db.EVENT.ARCHIVED, db.SOURCE.MANUAL);
   await d.tg.sendMessage(chat, `✅ 已歸檔到 Notion\n標籤：${item.selected_tag}　重要度：${item.importance}`, { reply_markup: doneButtons({ ...item, ...fields }) });
 }
 
@@ -235,7 +247,7 @@ async function handleRemoveCallback(kind, id, cb, env, d) {
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
   const item = await db.getItem(env.DB, Number(id));
   if (!item || !chat) return void (await d.tg.answerCallback(cb.id, "找不到這筆收藏"));
-  if (item.status === db.STATUS.DONE || item.status === db.STATUS.READ) {
+  if ([db.STATUS.DONE, db.STATUS.READ, db.STATUS.RELEASED].includes(item.status)) {
     await d.tg.answerCallback(cb.id);
     const kb = doneButtons(item);
     return void (await d.tg.sendMessage(chat, ARCHIVED_REMOVE, kb ? { reply_markup: { inline_keyboard: [kb.inline_keyboard[0].filter((b) => b.text === "在 Notion 開啟")].filter((r) => r.length) } } : {}));
@@ -279,7 +291,7 @@ async function handlePendingCallback(kind, id, cb, env, d) {
     await db.update(env.DB, item.id, { raw_text: content });
   }
   try {
-    await present(env, d, item, await d.summarize(env, content, null));
+    await present(env, d, item, await callSummarize(env, d, item.id, content, null));
   } catch (e) {
     await d.tg.sendMessage(chat, `${friendlyGeminiError(e)}\n這筆仍維持「未摘要」，稍後可再從 /pending 重試。\n🔗 ${linkText(item)}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } });
   }
@@ -292,7 +304,7 @@ async function handleCallback(cb, env, d) {
     return void (await d.tg.sendMessage(cb.message.chat.id, HELP));
   }
   if (["s", "sn", "sc"].includes(kind)) return handleMenuCallback(kind, a, b, cb, env, d);
-  if (["rl", "rv", "rd", "sk", "sb"].includes(kind)) return handleReadingCallback(kind, a, cb, env, d);
+  if (["rl", "rx", "rv", "rd", "rr", "sk", "sb", "rb", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d);
   if (["pc", "rs"].includes(kind)) return handlePendingCallback(kind, a, cb, env, d);
   if (["rm", "rmy", "rmn"].includes(kind)) return handleRemoveCallback(kind, a, cb, env, d);
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
@@ -301,6 +313,7 @@ async function handleCallback(cb, env, d) {
   if (item.status === db.STATUS.DONE) return void (await d.tg.answerCallback(cb.id, "這筆已經歸檔了"));
   if (item.status === db.STATUS.CANCELLED) return void (await d.tg.answerCallback(cb.id, "這筆已取消收藏"));
   if (item.status === db.STATUS.READ) return void (await d.tg.answerCallback(cb.id, "這筆已經讀完了"));
+  if (item.status === db.STATUS.RELEASED) return void (await d.tg.answerCallback(cb.id, "這筆已經放生了"));
   if (item.status !== db.STATUS.PENDING) return void (await d.tg.answerCallback(cb.id));
   if (item.bot_message_id !== msgId) return void (await d.tg.answerCallback(cb.id, "這則訊息已更新，請用最新的那則"));
 

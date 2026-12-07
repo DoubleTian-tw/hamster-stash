@@ -234,3 +234,40 @@ describe("確認與歸檔", () => {
     expect(rows(db)[0].status).toBe("已歸檔");
   });
 });
+
+describe("事件紀錄（收藏流程）", () => {
+  const evs = (db) => db.raw.prepare("SELECT item_id, type, source, user_id FROM events ORDER BY id").all();
+  it("收藏 → saved＋summarize_call；歸檔 → archived；Gemini 失敗也記 summarize_call；Notion 失敗不記 archived", async () => {
+    const db = makeDb(), d = makeDeps();
+    await send(db, d, msg("https://example.com/a"));
+    const mid = rows(db)[0].bot_message_id;
+    await send(db, d, cb("t:1:0", mid)); await send(db, d, cb("p:1:高", mid));
+    expect(evs(db)).toEqual([
+      { item_id: 1, type: "saved", source: "manual", user_id: 42 },
+      { item_id: 1, type: "summarize_call", source: "manual", user_id: 42 },
+      { item_id: 1, type: "archived", source: "manual", user_id: 42 },
+    ]);
+    const db2 = makeDb(), d2 = makeDeps({ summarize: async () => { throw new GeminiError("timeout"); }, archive: async () => { throw new Error("x"); } });
+    await send(db2, d2, msg("https://example.com/b"));
+    expect(evs(db2).map((e) => e.type)).toEqual(["saved", "summarize_call"]);
+  });
+  it("重送同一則 Telegram 更新不重複記 saved；重傳已取消的連結再記一次 saved", async () => {
+    const db = makeDb(), d = makeDeps();
+    const u = msg("https://example.com/a");
+    await send(db, d, u); await send(db, d, u);
+    expect(evs(db).filter((e) => e.type === "saved")).toHaveLength(1);
+    db.raw.prepare("UPDATE items SET status='已取消'").run();
+    await send(db, d, msg("https://example.com/a"));
+    expect(evs(db).filter((e) => e.type === "saved")).toHaveLength(2);
+  });
+  it("已放生的項目不能再走確認卡、/remove 指向 Notion", async () => {
+    const db = makeDb(), d = makeDeps(); d.answers = []; d.tg.answerCallback = async (_i, t) => d.answers.push(t);
+    await send(db, d, msg("https://example.com/a"));
+    const mid = rows(db)[0].bot_message_id;
+    db.raw.prepare("UPDATE items SET status='已放生'").run();
+    await send(db, d, cb("p:1:高", mid));
+    expect(d.answers.at(-1)).toBe("這筆已經放生了");
+    await send(db, d, cb("rm:1", mid));
+    expect(d.sent.at(-1).text).toContain("Notion");
+  });
+});

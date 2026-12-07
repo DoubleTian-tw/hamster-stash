@@ -28,10 +28,12 @@ npx wrangler d1 migrations apply collection-bot --local
 npm run dev
 ```
 
+若不想真的呼叫 Telegram，可另開一個回 `{"ok":true,"result":{"message_id":1}}` 的本機假伺服器，啟動時加上 `--var TELEGRAM_API_BASE:http://127.0.0.1:<port>`（僅本機用，正式環境不要設定）。
+
 手動觸發排程測試（對應 `wrangler.jsonc` 的 UTC cron）：
 
 ```sh
-curl "http://localhost:8787/__scheduled?cron=0+0+*+*+*"       # 每日 08:00 推播
+curl "http://localhost:8787/__scheduled?cron=0+0+*+*+*"       # 每日 08:00 推播 3 則
 curl "http://localhost:8787/__scheduled?cron=0+1+*+*+SUN"     # 週日 09:00 彙整
 ```
 

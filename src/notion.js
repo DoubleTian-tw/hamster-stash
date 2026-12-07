@@ -1,6 +1,5 @@
-import { applyNotionStates } from "./db.js";
+import { applyNotionStates, NOTION_STATUS, STATUS } from "./db.js";
 
-const STATUS_READ = "閱讀完畢";
 const LIMIT = 2000;
 const rtChunks = (s) => {
   s = String(s ?? "");
@@ -49,7 +48,7 @@ export async function archiveToNotion(env, item) {
     摘要: { rich_text: rtChunks((item.one_liner || item.summary || "").slice(0, LIMIT)) },
     標籤: { select: { name: item.selected_tag } },
     重要度: { select: { name: item.importance } },
-    狀態: { select: { name: "已歸檔" } },
+    狀態: { select: { name: NOTION_STATUS[STATUS.DONE] } },
     日期: { date: { start: taipeiDate() } },
     平台: { select: { name: item.platform || "其他" } },
   };
@@ -80,9 +79,11 @@ const notionFetch = (env, url, method, body) =>
     signal: AbortSignal.timeout(15000),
   });
 
-/** 把 Notion 頁面狀態改成「閱讀完畢」 */
-export async function markRead(env, pageId) {
-  const res = await notionFetch(env, `https://api.notion.com/v1/pages/${pageId}`, "PATCH", { properties: { 狀態: { select: { name: STATUS_READ } } } });
+/** 把 Notion 頁面「狀態」改成對應 D1 狀態的值（已歸檔／閱讀完畢／放生） */
+export async function setNotionStatus(env, pageId, d1Status) {
+  const name = NOTION_STATUS[d1Status];
+  if (!name) throw Object.assign(new Error("unsupported status"), { status: 0 });
+  const res = await notionFetch(env, `https://api.notion.com/v1/pages/${pageId}`, "PATCH", { properties: { 狀態: { select: { name } } } });
   if (!res.ok) await notionFail(env, res);
 }
 
@@ -108,16 +109,27 @@ async function queryIdsByStatus(env, name) {
 }
 
 /**
- * Notion → D1 單向同步「狀態」：分別查「已歸檔」「閱讀完畢」兩組頁面（各自分頁讀完），
+ * Notion → D1 單向同步「狀態」：分別查「已歸檔」「閱讀完畢」「放生」三組頁面（各自分頁讀完），
  * 再由 applyNotionStates 對照 D1（含護欄）。任何一次查詢失敗就整個拋錯。診斷日誌只記數量。
  */
 export async function syncFromNotion(env, db) {
   if (!env.NOTION_TOKEN || !env.NOTION_DATA_SOURCE_ID) throw Object.assign(new Error("notion not configured"), { status: 0 });
   const states = new Map();
-  const [done, read] = [await queryIdsByStatus(env, "已歸檔"), await queryIdsByStatus(env, STATUS_READ)];
-  for (const id of done) states.set(id, "已歸檔");
-  for (const id of read) states.set(id, STATUS_READ); // 同一頁不會同時符合兩者，保險起見後者覆蓋
-  const r = await applyNotionStates(db, states);
-  console.log(JSON.stringify({ ev: "sync", notionDone: done.length, notionRead: read.length, ...r }));
+  const counts = {};
+  for (const d1 of [STATUS.DONE, STATUS.READ, STATUS.RELEASED]) {
+    let ids;
+    try {
+      ids = await queryIdsByStatus(env, NOTION_STATUS[d1]);
+    } catch (e) {
+      // 「放生」選項在第一次放生前可能還不存在，篩選不存在的選項會回 400 validation_error；
+      // 選項不存在代表沒有任何頁面是放生，視為 0 筆即可（查不到本來就不改 D1）。其餘錯誤照常整批中止。
+      if (d1 !== STATUS.RELEASED || e?.status !== 400) throw e;
+      ids = [];
+    }
+    counts[d1] = ids.length;
+    for (const id of ids) states.set(id, d1); // 同一頁不會同時符合多者，保險起見後者覆蓋
+  }
+  const r = await applyNotionStates(db, states, { userId: Number(String(env.ALLOWED_TELEGRAM_USER_ID ?? "").trim()) || 0 });
+  console.log(JSON.stringify({ ev: "sync", notionDone: counts[STATUS.DONE], notionRead: counts[STATUS.READ], notionReleased: counts[STATUS.RELEASED], ...r }));
   return r;
 }

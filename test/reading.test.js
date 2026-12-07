@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { handleUpdate } from "../src/handler.js";
-import { runScheduled } from "../src/index.js";
+import { runScheduled } from "../src/scheduled.js";
 import { syncFromNotion } from "../src/notion.js";
 import { formatReading } from "../src/telegram.js";
 import { buildDigest } from "../src/digest.js";
+import { formatPush } from "../src/reading.js";
 import * as dbm from "../src/db.js";
 import { makeDb, makeDeps, ENV, msg } from "./helpers.js";
 
@@ -14,6 +15,8 @@ function add(db, o = {}) {
     .run(n, "k" + n, o.url ?? `https://x.y/${n}`, o.url ?? `https://x.y/${n}`, o.title ?? `標題${n}`, "一句話", JSON.stringify(o.kp ?? ["p1", "p2", "p3", "p4"]), JSON.stringify(o.li ?? []), JSON.stringify(o.ca ?? []), "AI 新聞", o.imp ?? "中", "IG", o.status ?? "已歸檔", o.page ?? `aaaa${n}-bbbb`, o.at ?? `2026-01-0${(n % 9) + 1}T00:00:00Z`, o.pushed ?? null);
   return db.raw.prepare("SELECT id FROM items WHERE src_key=?").get("k" + n).id;
 }
+const events = (db) => db.raw.prepare("SELECT * FROM events ORDER BY id").all();
+const pushCb = (data, mid, reply_markup) => ({ callback_query: { id: "c1", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 }, reply_markup } } });
 const row = (db, id) => db.raw.prepare("SELECT * FROM items WHERE id=?").get(id);
 const cb = (data, mid = 500) => ({ callback_query: { id: "c1", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 } } } });
 const setup = () => { const db = makeDb(), d = makeDeps(); d.answers = []; d.tg.answerCallback = async (_i, t) => d.answers.push(t); d.edits = []; d.tg.editText = async (c, m, t) => d.edits.push({ m, t }); d.marks = []; d.tg.editReplyMarkup = async (c, m, k) => d.marks.push({ m, k }); return { db, d }; };
@@ -34,19 +37,42 @@ describe("排序與推播", () => {
   it("同重要度同未推過：收藏最早的先", async () => {
     const db = makeDb();
     const late = add(db, { at: "2026-03-01T00:00:00Z" }), early = add(db, { at: "2026-01-01T00:00:00Z" });
-    expect((await dbm.nextToRead(db)).id).toBe(early);
-    expect((await dbm.nextToRead(db, early)).id).toBe(late);
+    expect((await dbm.nextToReadList(db, 3)).map((r) => r.id)).toEqual([early, late]);
   });
-  it("每日 cron 只推一則、寫 last_pushed_at 與 push_message_id，不發彙整", async () => {
+  it("每日 cron 一則訊息推 3 則（依排序）、每則三顆按鈕、寫 last_pushed_at／push_message_id／pushed 事件，不發彙整", async () => {
     const { db, d } = setup();
-    const a = add(db, { imp: "高" }); add(db, { imp: "低" });
+    const low = add(db, { imp: "低" }), hi = add(db, { imp: "高" }), mid = add(db, { imp: "中" }), low2 = add(db, { imp: "低", at: "2027-01-01T00:00:00Z" });
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
-    expect(d.sent[0].text).toContain(row(db, a).title);
-    const r = row(db, a);
-    expect(r.last_pushed_at).toBeTruthy();
-    expect(r.push_message_id).toBe(101);
-    expect(d.sent[0].text).not.toContain("指令：");
+    const t = d.sent[0].text;
+    expect(t).toContain("今天的 3 則收藏");
+    expect(t.indexOf(row(db, hi).title)).toBeLessThan(t.indexOf(row(db, mid).title));
+    expect(t.indexOf(row(db, mid).title)).toBeLessThan(t.indexOf(row(db, low).title));
+    expect(t).not.toContain(row(db, low2).title);
+    expect(t).not.toContain("指令：");
+    const kb = d.sent[0].extra.reply_markup.inline_keyboard;
+    expect(kb.map((r) => r.map((b) => b.callback_data))).toEqual([hi, mid, low].map((id) => [`rd:${id}:d`, `rr:${id}:d`, `sk:${id}`]));
+    expect(kb[0].map((b) => b.text)).toEqual(["1 ✅ 看完了", "1 🫳 放生", "1 ⏭ 下次再說"]);
+    for (const id of [hi, mid, low]) { expect(row(db, id).last_pushed_at).toBeTruthy(); expect(row(db, id).push_message_id).toBe(101); }
+    expect(row(db, low2).push_message_id).toBeNull();
+    expect(events(db).filter((e) => e.type === "pushed").map((e) => [e.item_id, e.source, e.user_id])).toEqual([[hi, "daily", 42], [mid, "daily", 42], [low, "daily", 42]]);
+  });
+  it("待讀不到 3 則：有幾則送幾則", async () => {
+    const { db, d } = setup();
+    add(db); add(db);
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    expect(d.sent[0].text).toContain("今天的 2 則收藏");
+    expect(d.sent[0].extra.reply_markup.inline_keyboard).toHaveLength(2);
+  });
+  it("新推播讓舊推播卡失效", async () => {
+    const { db, d } = setup();
+    const a = add(db, { imp: "高" }); add(db); add(db); add(db);
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d); // 101
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d); // 102
+    expect(db.raw.prepare("SELECT COUNT(*) c FROM items WHERE push_message_id=101").get().c).toBe(0);
+    expect(db.raw.prepare("SELECT COUNT(*) c FROM items WHERE push_message_id=102").get().c).toBe(3);
+    await handleUpdate(cb(`sk:${a}`, 101), ENV(db), d);
+    expect(d.answers.at(-1)).toContain("過期");
   });
   it("沒有待閱讀就不發訊息", async () => {
     const { db, d } = setup();
@@ -73,6 +99,12 @@ describe("導讀卡", () => {
     const t2 = formatReading({ title: "T", key_points: "[]", list_items: "[]", cautions: "[]" });
     expect(t2).not.toContain("清單／步驟"); expect(t2).not.toContain("注意事項");
   });
+  it("每日推播卡 3 則都很長：整則 ≤ 4096，三則標題與連結都在", () => {
+    const long = (i) => ({ id: i, title: `T${i}`, one_liner: "長".repeat(3000), key_points: JSON.stringify(["k".repeat(2000)]), original_url: `https://u.v/${i}` });
+    const t = formatPush([long(1), long(2), long(3)]);
+    expect(t.length).toBeLessThanOrEqual(4096);
+    for (const i of [1, 2, 3]) { expect(t).toContain(`${i}. 📖 T${i}`); expect(t).toContain(`https://u.v/${i}`); }
+  });
   it("超過 4096 字截斷並附 Notion 提示，連結保留", () => {
     const t = formatReading({ title: "T", key_points: JSON.stringify(Array(200).fill("很長的重點".repeat(10))), list_items: "[]", cautions: "[]", original_url: "https://u.v/x" });
     expect(t.length).toBeLessThanOrEqual(4096);
@@ -81,91 +113,179 @@ describe("導讀卡", () => {
   });
 });
 
-describe("讀了", () => {
-  it("成功：先呼叫 Notion，再改 D1，卡片改已讀完並保留連結按鈕", async () => {
+describe("看完了", () => {
+  it("/read 卡成功：先呼叫 Notion（閱讀完畢），再改 D1，卡片改已看完並保留連結按鈕；寫 done/read 事件", async () => {
     const { db, d } = setup();
     const id = add(db, { page: "page-1" });
-    d.markRead = vi.fn(async () => {});
-    await handleUpdate(cb(`rd:${id}`), ENV(db), d);
-    expect(d.markRead).toHaveBeenCalledWith(expect.anything(), "page-1");
+    d.setStatus = vi.fn(async () => {});
+    await handleUpdate(cb(`rd:${id}:r`), ENV(db), d);
+    expect(d.setStatus).toHaveBeenCalledWith(expect.anything(), "page-1", "閱讀完畢");
     const r = row(db, id);
     expect(r.status).toBe("閱讀完畢"); expect(r.read_at).toBeTruthy();
-    expect(d.edits[0].t).toContain("✅ 已讀完");
+    expect(d.edits[0].t).toContain("✅ 已看完");
     expect(d.marks[0].k.inline_keyboard[0].map((b) => b.text)).toEqual(["在 Notion 開啟", "原始貼文"]);
-    await handleUpdate(cb(`rd:${id}`), ENV(db), d); // 舊按鈕
+    expect(events(db).map((e) => [e.item_id, e.type, e.source])).toEqual([[id, "done", "read"]]);
+    await handleUpdate(cb(`rd:${id}:r`), ENV(db), d); // 舊按鈕
     expect(d.answers.at(-1)).toBe("這筆已經讀完了");
+    expect(events(db)).toHaveLength(1);
   });
-  it("Notion 失敗：D1 不改、白話告知、可再按", async () => {
+  it("Notion 失敗：D1 不改、不寫事件、白話告知、可再按", async () => {
     const { db, d } = setup();
     const id = add(db);
-    d.markRead = vi.fn(async () => { throw Object.assign(new Error("boom"), { status: 500 }); });
-    await handleUpdate(cb(`rd:${id}`), ENV(db), d);
+    d.setStatus = vi.fn(async () => { throw Object.assign(new Error("boom"), { status: 500 }); });
+    await handleUpdate(cb(`rd:${id}:r`), ENV(db), d);
     expect(row(db, id).status).toBe("已歸檔"); expect(row(db, id).read_at).toBeNull();
-    expect(d.sent.at(-1).text).toContain("再按一次");
-    d.markRead = vi.fn(async () => {});
-    await handleUpdate(cb(`rd:${id}`), ENV(db), d);
+    expect(d.sent.at(-1).text).toContain("再按一次「✅ 看完了」");
+    expect(events(db)).toHaveLength(0);
+    d.setStatus = vi.fn(async () => {});
+    await handleUpdate(cb(`rd:${id}:r`), ENV(db), d);
     expect(row(db, id).status).toBe("閱讀完畢");
   });
   it("已取消的舊按鈕只回提示", async () => {
     const { db, d } = setup();
     const id = add(db, { status: "已取消" });
-    d.markRead = vi.fn();
+    d.setStatus = vi.fn();
     await handleUpdate(cb(`rd:${id}`), ENV(db), d);
-    expect(d.markRead).not.toHaveBeenCalled();
+    expect(d.setStatus).not.toHaveBeenCalled();
     expect(d.answers.at(-1)).toBe("這筆已取消收藏");
+  });
+  it("推播卡上看完：只換掉該則那一列，其他兩則按鈕保留；事件 source=daily", async () => {
+    const { db, d } = setup();
+    const ids = [add(db, { imp: "高" }), add(db, { imp: "中" }), add(db, { imp: "低" })];
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    const kb = d.sent[0].extra.reply_markup;
+    await handleUpdate(pushCb(`rd:${ids[1]}:d`, 101, kb), ENV(db), d);
+    expect(row(db, ids[1]).status).toBe("閱讀完畢");
+    expect(row(db, ids[1]).push_message_id).toBeNull();
+    expect(d.edits).toHaveLength(0); // 不改整則訊息文字
+    const next = d.marks.at(-1).k.inline_keyboard;
+    expect(next[1]).toEqual([{ text: "2 ✅ 已看完", callback_data: "nop" }]);
+    expect(next[0]).toEqual(kb.inline_keyboard[0]); expect(next[2]).toEqual(kb.inline_keyboard[2]);
+    expect(events(db).filter((e) => e.type === "done").map((e) => e.source)).toEqual(["daily"]);
+    await handleUpdate(cb("nop", 101), ENV(db), d); // 結果按鈕不做事
+    expect(d.sent).toHaveLength(1);
   });
 });
 
-describe("略過", () => {
-  it("推播卡略過：排到同級最後、原卡改已略過、立刻送下一則", async () => {
+describe("放生與救回", () => {
+  it("推播卡放生：先 Notion 放生，成功才改 D1 已放生；事件 released/daily", async () => {
+    const { db, d } = setup();
+    const a = add(db, { page: "pg-a" }), b = add(db);
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    const calls = [];
+    d.setStatus = vi.fn(async (_e, p, st) => { calls.push([p, st, row(db, a).status]); });
+    await handleUpdate(pushCb(`rr:${a}:d`, 101, d.sent[0].extra.reply_markup), ENV(db), d);
+    expect(calls).toEqual([["pg-a", "已放生", "已歸檔"]]); // 呼叫 Notion 時 D1 還沒改
+    expect(row(db, a).status).toBe("已放生"); expect(row(db, a).read_at).toBeNull();
+    expect(d.marks.at(-1).k.inline_keyboard[0]).toEqual([{ text: "1 🫳 已放生", callback_data: "nop" }]);
+    expect(row(db, b).status).toBe("已歸檔");
+    expect(events(db).filter((e) => e.type === "released").map((e) => [e.item_id, e.source])).toEqual([[a, "daily"]]);
+    // 放生後不再出現在推播與 /read 計數
+    expect((await dbm.nextToReadList(db, 3)).map((r) => r.id)).toEqual([b]);
+  });
+  it("放生 Notion 失敗：維持已歸檔並提示重試", async () => {
+    const { db, d } = setup();
+    const a = add(db);
+    d.setStatus = vi.fn(async () => { throw Object.assign(new Error("x"), { status: 502 }); });
+    await handleUpdate(cb(`rr:${a}:r`), ENV(db), d);
+    expect(row(db, a).status).toBe("已歸檔");
+    expect(d.sent.at(-1).text).toContain("再按一次「🫳 放生」");
+    expect(events(db)).toHaveLength(0);
+  });
+  it("只能從已歸檔放生", async () => {
+    const { db, d } = setup();
+    const r = add(db, { status: "閱讀完畢" }), p = add(db, { status: "待確認" });
+    d.setStatus = vi.fn();
+    await handleUpdate(cb(`rr:${r}:r`), ENV(db), d);
+    await handleUpdate(cb(`rr:${p}:r`), ENV(db), d);
+    expect(d.setStatus).not.toHaveBeenCalled();
+    expect(row(db, r).status).toBe("閱讀完畢"); expect(row(db, p).status).toBe("待確認");
+  });
+  it("/read 已放生清單：最近放生在前；點選救回（先 Notion 已歸檔，再改 D1）；事件 revived/read", async () => {
+    const { db, d } = setup();
+    const a = add(db, { title: "先放生", page: "pg-a" }), b = add(db, { title: "後放生" });
+    add(db, { imp: "高" });
+    await handleUpdate(cb(`rr:${a}:r`), ENV(db), d);
+    await new Promise((r) => setTimeout(r, 2));
+    await handleUpdate(cb(`rr:${b}:r`), ENV(db), d);
+    await handleUpdate(msg("/read"), ENV(db), d);
+    const menu = d.sent.at(-1).extra.reply_markup.inline_keyboard;
+    expect(menu[1]).toEqual([{ text: "🫳 已放生 (2)", callback_data: "rx" }]);
+    await handleUpdate(cb("rx"), ENV(db), d);
+    const list = d.sent.at(-1);
+    expect(list.text.indexOf("後放生")).toBeLessThan(list.text.indexOf("先放生"));
+    expect(list.extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data)).toEqual([`rb:${b}`, `rb:${a}`]);
+    d.setStatus = vi.fn(async () => {});
+    await handleUpdate(cb(`rb:${a}`), ENV(db), d);
+    expect(d.setStatus).toHaveBeenCalledWith(expect.anything(), "pg-a", "已歸檔");
+    expect(row(db, a).status).toBe("已歸檔");
+    expect(d.sent.at(-1).text).toContain("已救回待閱讀");
+    expect(events(db).filter((e) => e.type === "revived").map((e) => [e.item_id, e.source])).toEqual([[a, "read"]]);
+    await handleUpdate(cb(`rb:${a}`), ENV(db), d); // 再按一次
+    expect(d.answers.at(-1)).toBe("這筆已經在待閱讀了");
+  });
+  it("救回 Notion 失敗：維持已放生", async () => {
+    const { db, d } = setup();
+    const a = add(db, { status: "已放生" });
+    d.setStatus = vi.fn(async () => { throw Object.assign(new Error("x"), { status: 500 }); });
+    await handleUpdate(cb(`rb:${a}`), ENV(db), d);
+    expect(row(db, a).status).toBe("已放生");
+    expect(d.sent.at(-1).text).toContain("還是放生狀態");
+  });
+  it("/read：沒有待閱讀但有放生，仍顯示選單；都沒有才回提示", async () => {
+    const { db, d } = setup();
+    add(db, { status: "已放生" });
+    await handleUpdate(msg("/read"), ENV(db), d);
+    expect(d.sent[0].extra.reply_markup.inline_keyboard[1][0].text).toBe("🫳 已放生 (1)");
+    await handleUpdate(cb("rx"), ENV(makeDb()), d);
+    expect(d.sent.at(-1).text).toBe("目前沒有放生的收藏。");
+  });
+});
+
+describe("下次再說", () => {
+  it("推播卡：只更新 last_pushed_at、不補推下一則；該列換成結果；事件 snoozed/daily", async () => {
     const { db, d } = setup();
     const a = add(db, { imp: "高", at: "2025-01-01T00:00:00Z" }), b = add(db, { imp: "高", at: "2025-02-01T00:00:00Z" });
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
-    expect(row(db, a).push_message_id).toBe(101);
-    await handleUpdate(cb(`sk:${a}`, 101), ENV(db), d);
+    const before = row(db, a).last_pushed_at;
+    await new Promise((r) => setTimeout(r, 2));
+    await handleUpdate(pushCb(`sk:${a}`, 101, d.sent[0].extra.reply_markup), ENV(db), d);
     expect(row(db, a).status).toBe("已歸檔");
     expect(row(db, a).push_message_id).toBeNull();
-    expect(d.edits[0].t).toContain("⏭ 已略過");
-    expect(d.sent).toHaveLength(2);
-    expect(d.sent[1].text).toContain(row(db, b).title);
-    expect(row(db, b).push_message_id).toBe(102);
-    expect((await dbm.nextToRead(db, b)).id).toBe(a);
+    expect(row(db, a).last_pushed_at > before).toBe(true);
+    expect(d.sent).toHaveLength(1); // 不補推
+    expect(d.marks.at(-1).k.inline_keyboard[0]).toEqual([{ text: "1 ⏭ 下次再說", callback_data: "nop" }]);
+    expect(row(db, b).push_message_id).toBe(101); // 同卡另一則仍可按
+    expect((await dbm.nextToReadList(db, 3)).map((r) => r.id)).toEqual([b, a]);
+    expect(events(db).filter((e) => e.type === "snoozed").map((e) => [e.item_id, e.source])).toEqual([[a, "daily"]]);
+    await handleUpdate(cb(`sk:${a}`, 101), ENV(db), d); // 同一列再按
+    expect(d.answers.at(-1)).toContain("過期");
+    expect(events(db).filter((e) => e.type === "snoozed")).toHaveLength(1);
   });
-  it("只剩一則：回沒有其他待閱讀的了", async () => {
+  it("舊推播卡（訊息不符）只回提示、不改資料", async () => {
     const { db, d } = setup();
     const a = add(db);
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
-    await handleUpdate(cb(`sk:${a}`, 101), ENV(db), d);
-    expect(d.sent.at(-1).text).toBe("沒有其他待閱讀的了。");
-  });
-  it("舊推播卡只回提示，不連送", async () => {
-    const { db, d } = setup();
-    const a = add(db, { imp: "高" }); add(db, { imp: "中" }); add(db, { imp: "低" });
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d); // 卡 101 = a
-    await handleUpdate(cb(`sk:${a}`, 101), ENV(db), d);    // 送出下一則 102
-    const before = d.sent.length;
-    await handleUpdate(cb(`sk:${a}`, 101), ENV(db), d);    // 再按舊卡
-    expect(d.sent).toHaveLength(before);
+    const snap = JSON.stringify(row(db, a));
+    await handleUpdate(cb(`sk:${a}`, 999), ENV(db), d);
     expect(d.answers.at(-1)).toContain("過期");
-    // 比最新卡更舊的、另一則的推播卡
-    const second = row(db, a + 1);
-    await handleUpdate(cb(`sk:${a + 1}`, 102), ENV(db), d); // 102 是最新，可略過
-    expect(d.sent.length).toBe(before + 1);
-    await handleUpdate(cb(`sk:${a + 1}`, 102), ENV(db), d);
-    expect(d.sent.length).toBe(before + 1);
-    expect(second).toBeTruthy();
+    expect(JSON.stringify(row(db, a))).toBe(snap);
   });
-  it("/read 展開的卡略過：不改資料，回到該級清單", async () => {
+  it("/read 展開的卡：不改資料，回到該級清單；記 snoozed/read 事件", async () => {
     const { db, d } = setup();
     const a = add(db, { imp: "高" });
     await handleUpdate(cb(`rv:${a}`), ENV(db), d);
     expect(row(db, a).last_pushed_at).toBeNull(); expect(row(db, a).push_message_id).toBeNull();
     const kb = d.sent[0].extra.reply_markup.inline_keyboard;
-    expect(kb[0][1].callback_data).toBe("sb:高");
+    expect(kb[0].map((b) => b.text)).toEqual(["✅ 看完了", "🫳 放生", "⏭ 下次再說"]);
+    expect(kb[0][2].callback_data).toBe(`sb:高:${a}`);
     const snapshot = JSON.stringify(db.raw.prepare("SELECT * FROM items").all());
-    await handleUpdate(cb("sb:高"), ENV(db), d);
+    await handleUpdate(cb(kb[0][2].callback_data), ENV(db), d);
     expect(d.sent.at(-1).text).toContain("高");
     expect(JSON.stringify(db.raw.prepare("SELECT * FROM items").all())).toBe(snapshot);
+    expect(events(db).map((e) => [e.item_id, e.type, e.source])).toEqual([[a, "snoozed", "read"]]);
+    await handleUpdate(cb("sb:高"), ENV(db), d); // 舊版按鈕（無 id）仍可返回清單
+    expect(d.sent.at(-1).text).toContain("高");
   });
 });
 
@@ -182,6 +302,7 @@ describe("/read", () => {
     add(db, { imp: "低" }); add(db, { imp: "中", status: "閱讀完畢" });
     await handleUpdate(msg("/read"), ENV(db), d);
     expect(d.sent[0].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["高 (7)", "中 (0)", "低 (1)"]);
+    expect(d.sent[0].extra.reply_markup.inline_keyboard[1].map((b) => b.text)).toEqual(["🫳 已放生 (0)"]);
     await handleUpdate(cb("rl:高"), ENV(db), d);
     const list = d.sent[1];
     expect(list.extra.reply_markup.inline_keyboard).toHaveLength(5);
@@ -189,7 +310,7 @@ describe("/read", () => {
     expect(list.text.indexOf("H6")).toBeLessThan(list.text.indexOf("H5")); // 最早（i=6 日期最早）在前
     await handleUpdate(cb(list.extra.reply_markup.inline_keyboard[0][0].callback_data), ENV(db), d);
     expect(d.sent[2].text).toContain("📖 H6");
-    expect(d.sent[2].extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`rd:${ids[6]}`, "sb:高"]);
+    expect(d.sent[2].extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`rd:${ids[6]}:r`, `rr:${ids[6]}:r`, `sb:高:${ids[6]}`]);
   });
 });
 
@@ -202,6 +323,32 @@ describe("彙整", () => {
     expect(t).toContain("✅ 【中】讀完的");
     expect(t).toContain("沒讀的");
     expect(t).toContain("待閱讀 1 則");
+  });
+});
+
+describe("彙整：有下文率與待讀增減", () => {
+  const ev = (db, type, item = 1, at = new Date().toISOString()) => db.raw.prepare("INSERT INTO events (user_id,item_id,type,source,created_at) VALUES (42,?,?,?,?)").run(item, type, "daily", at);
+  it("有下文率＝本週 done＋released ÷ 本週新增；待讀增減＝新增−done−released＋revived；放生項目標 🫳", async () => {
+    const db = makeDb();
+    const now = new Date().toISOString();
+    add(db, { title: "新1", at: now }); add(db, { title: "新2", at: now }); add(db, { title: "新3", status: "閱讀完畢", at: now }); add(db, { title: "放掉的", status: "已放生", at: now });
+    add(db, { title: "舊的", at: "2020-01-01T00:00:00Z" });
+    ev(db, "done"); ev(db, "released"); ev(db, "released"); ev(db, "revived"); ev(db, "snoozed");
+    ev(db, "done", 1, "2020-01-01T00:00:00Z"); // 上週以前的不算
+    const t = await buildDigest(db);
+    expect(t).toContain("本週有下文率：75%（看完＋放生 3／新增 4）");
+    expect(t).toContain("待閱讀 3 則（比上週 +2）"); // 4 − 3 + 1
+    expect(t).toContain("🫳 【中】放掉的");
+    expect(t).toContain("✅ 【中】新3");
+  });
+  it("本週沒有新增：比率顯示 —，增減可為負", async () => {
+    const db = makeDb();
+    add(db, { at: "2020-01-01T00:00:00Z" });
+    ev(db, "done"); ev(db, "released");
+    const t = await buildDigest(db);
+    expect(t).toContain("本週沒有新收藏");
+    expect(t).toContain("本週有下文率：—（本週沒有新增；看完＋放生 2 則）");
+    expect(t).toContain("待閱讀 1 則（比上週 -2）");
   });
 });
 
@@ -226,7 +373,7 @@ describe("Notion 狀態同步", () => {
     const read = add(db, { page: "aaaa-1" }), unread = add(db, { page: "bbbb-2", status: "閱讀完畢" }), gone = add(db, { page: "cccc-3" }), same = add(db, { page: "dddd-4" });
     const calls = stubNotion([[page("aaaa1", "閱讀完畢")], [page("bbbb-2", "已歸檔"), page("dddd4", "已歸檔")]]);
     const r = await syncFromNotion(NE(db), db);
-    expect(calls).toHaveLength(3); // 已歸檔 2 頁＋閱讀完畢 1 頁，分頁讀完
+    expect(calls).toHaveLength(4); // 已歸檔 2 頁＋閱讀完畢 1 頁＋放生 1 頁（空），分頁讀完
     expect(r).toMatchObject({ read: 1, unread: 1, restored: 0, notFound: 1, aborted: null });
     expect(row(db, read).status).toBe("閱讀完畢"); expect(row(db, read).read_at).toBeTruthy();
     expect(row(db, unread).status).toBe("已歸檔"); expect(row(db, unread).read_at).toBeNull();
@@ -248,6 +395,42 @@ describe("Notion 狀態同步", () => {
     const r = await syncFromNotion(NE(db), db);
     expect(r.aborted).toBe("low_match"); // 3 筆只對上 1 筆，整批放棄
     for (const id of [a, b, c]) expect(row(db, id).status).toBe("已歸檔");
+  });
+  it("放生比照閱讀完畢同步：Notion 放生 → D1 已放生；改回已歸檔 → 還原；事件 source=manual", async () => {
+    const db = makeDb();
+    const a = add(db, { page: "aaaa-1" }), b = add(db, { page: "bbbb-2", status: "已放生" }), c = add(db, { page: "cccc-3", status: "閱讀完畢" }), keep = add(db, { page: "dddd-4", status: "已放生" });
+    stubNotion([[page("aaaa1", "放生"), page("bbbb2", "已歸檔"), page("cccc3", "放生"), page("dddd4", "放生")]]);
+    const r = await syncFromNotion(NE(db), db);
+    expect(r).toMatchObject({ released: 2, unread: 1, read: 0, aborted: null });
+    expect(row(db, a).status).toBe("已放生"); expect(row(db, a).read_at).toBeNull();
+    expect(row(db, b).status).toBe("已歸檔");
+    expect(row(db, c).status).toBe("已放生"); expect(row(db, c).read_at).toBeNull();
+    expect(row(db, keep).status).toBe("已放生");
+    expect(events(db).map((e) => [e.item_id, e.type, e.source, e.user_id]).sort((x, y) => x[0] - y[0])).toEqual([[a, "released", "manual", 42], [b, "revived", "manual", 42], [c, "released", "manual", 42]]);
+  });
+  it("「放生」選項尚不存在（查詢回 400）：視為 0 筆，其餘照常同步", async () => {
+    const db = makeDb();
+    const a = add(db, { page: "aaaa-1" });
+    vi.stubGlobal("fetch", vi.fn(async (_u, init) => {
+      const want = JSON.parse(init.body).filter.select.equals;
+      if (want === "放生") return { ok: false, status: 400, text: async () => "validation_error" };
+      const results = want === "閱讀完畢" ? [{ id: "aaaa1" }] : [];
+      return { ok: true, status: 200, json: async () => ({ results, has_more: false }) };
+    }));
+    const r = await syncFromNotion(NE(db), db);
+    expect(r.aborted).toBeNull();
+    expect(row(db, a).status).toBe("閱讀完畢");
+  });
+  it("「放生」查詢遇到 400 以外的錯誤：整批中止", async () => {
+    const db = makeDb();
+    const a = add(db, { page: "aaaa-1" });
+    vi.stubGlobal("fetch", vi.fn(async (_u, init) => {
+      const want = JSON.parse(init.body).filter.select.equals;
+      if (want === "放生") return { ok: false, status: 500, text: async () => "err" };
+      return { ok: true, status: 200, json: async () => ({ results: want === "閱讀完畢" ? [{ id: "aaaa1" }] : [], has_more: false }) };
+    }));
+    await expect(syncFromNotion(NE(db), db)).rejects.toThrow();
+    expect(row(db, a).status).toBe("已歸檔");
   });
   it("0 筆：整批放棄，不改任何狀態", async () => {
     const db = makeDb(); const a = add(db, { page: "aaaa-1" }), b = add(db, { page: "bbbb-2", status: "閱讀完畢" });

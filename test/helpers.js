@@ -39,7 +39,7 @@ export function makeDeps(over = {}) {
     },
     fetchPage: async () => ({ ok: true, title: "標題", description: "內文", finalUrl: "x" }),
     summarize: async () => R(),
-    markRead: async () => ({}),
+    setStatus: async () => ({}),
     archive: async () => ({ id: "11111111-2222", url: "https://www.notion.so/page-abc" }),
     ...over,
   };

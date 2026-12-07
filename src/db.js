@@ -1,4 +1,8 @@
-export const STATUS = { PENDING: "待確認", DONE: "已歸檔", UNSUMMARIZED: "未摘要", CANCELLED: "已取消", READ: "閱讀完畢" };
+export const STATUS = { PENDING: "待確認", DONE: "已歸檔", UNSUMMARIZED: "未摘要", CANCELLED: "已取消", READ: "閱讀完畢", RELEASED: "已放生" };
+/** D1 狀態 → Notion「狀態」select 值（只有歸檔後的三種會寫進 Notion） */
+export const NOTION_STATUS = { [STATUS.DONE]: "已歸檔", [STATUS.READ]: "閱讀完畢", [STATUS.RELEASED]: "放生" };
+export const EVENT = { SAVED: "saved", ARCHIVED: "archived", PUSHED: "pushed", DONE: "done", RELEASED: "released", SNOOZED: "snoozed", REVIVED: "revived", SUMMARIZE: "summarize_call" };
+export const SOURCE = { DAILY: "daily", READ: "read", WEEKLY: "weekly", MANUAL: "manual" };
 const J = (v) => JSON.stringify(v ?? []);
 
 export async function createItem(db, { chat_id, message_id, idx = 0, url, original_url, url_norm, platform, raw_text }) {
@@ -46,7 +50,24 @@ export const countByStatus = async (db, status) =>
   (await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status=?").bind(status).first()).n;
 
 export const archivedSince = async (db, sinceIso) =>
-  (await db.prepare("SELECT * FROM items WHERE status IN (?,?) AND created_at>=? ORDER BY created_at").bind(STATUS.DONE, STATUS.READ, sinceIso).all()).results;
+  (await db.prepare("SELECT * FROM items WHERE status IN (?,?,?) AND created_at>=? ORDER BY created_at").bind(STATUS.DONE, STATUS.READ, STATUS.RELEASED, sinceIso).all()).results;
+
+// ---- 事件紀錄 ----
+/** 寫一筆事件；統計用途，失敗只記 log 不影響主流程 */
+export async function logEvent(db, { user_id, item_id = null, type, source }) {
+  try {
+    await db.prepare("INSERT INTO events (user_id,item_id,type,source,created_at) VALUES (?,?,?,?,?)")
+      .bind(Number(user_id) || 0, item_id ?? null, type, source, new Date().toISOString()).run();
+  } catch (e) {
+    console.error(JSON.stringify({ ev: "event_log_error", type, msg: String(e?.message || "").slice(0, 80) }));
+  }
+}
+
+/** { type: 次數 }（created_at >= sinceIso） */
+export async function countEventsSince(db, sinceIso) {
+  const rows = (await db.prepare("SELECT type, COUNT(*) AS n FROM events WHERE created_at>=? GROUP BY type").bind(sinceIso).all()).results;
+  return Object.fromEntries(rows.map((r) => [r.type, r.n]));
+}
 
 /** 待確認＋未摘要（/remove 用），新→舊 */
 export const listRemovable = async (db, limit = 10) =>
@@ -65,9 +86,17 @@ export const countOpen = async (db) =>
 // ---- 閱讀（待閱讀＝已歸檔） ----
 const IMP_RANK = "CASE importance WHEN '高' THEN 0 WHEN '中' THEN 1 WHEN '低' THEN 2 ELSE 3 END";
 
-/** 下一則要讀的：重要度 高→中→低，同級最久沒推過（沒推過最優先），再依收藏時間最早 */
-export const nextToRead = (db, excludeId = null) =>
-  db.prepare(`SELECT * FROM items WHERE status=? AND id<>? ORDER BY ${IMP_RANK}, COALESCE(last_pushed_at,''), created_at, id LIMIT 1`).bind(STATUS.DONE, excludeId ?? -1).first();
+/** 要推的待閱讀：重要度 高→中→低，同級最久沒推過（沒推過最優先），再依收藏時間最早 */
+export const nextToReadList = async (db, limit = 3) =>
+  (await db.prepare(`SELECT * FROM items WHERE status=? ORDER BY ${IMP_RANK}, COALESCE(last_pushed_at,''), created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
+export const nextToRead = async (db) => (await nextToReadList(db, 1))[0] ?? null;
+
+/** 新推播前，讓所有舊推播卡失效 */
+export const clearPushCards = (db) => db.prepare("UPDATE items SET push_message_id=NULL WHERE push_message_id IS NOT NULL").run();
+
+/** 已放生清單（最近放生在前；以事件時間排序，沒有事件者排後） */
+export const listReleased = async (db, limit = 5) =>
+  (await db.prepare("SELECT i.*, (SELECT MAX(created_at) FROM events e WHERE e.item_id=i.id AND e.type='released') AS released_at FROM items i WHERE i.status=? ORDER BY released_at IS NULL, released_at DESC, i.id DESC LIMIT ?").bind(STATUS.RELEASED, limit).all()).results;
 
 export const listUnreadByImportance = async (db, level, limit = 5) =>
   (await db.prepare("SELECT * FROM items WHERE status=? AND importance=? ORDER BY created_at, id LIMIT ?").bind(STATUS.DONE, level, limit).all()).results;
@@ -80,37 +109,35 @@ export async function countUnreadByImportance(db) {
   return out;
 }
 
-/** 最新一張推播卡所屬的項目（push_message_id 非空者中，last_pushed_at 最大） */
-export const latestPushed = (db) =>
-  db.prepare("SELECT * FROM items WHERE push_message_id IS NOT NULL ORDER BY last_pushed_at DESC, id DESC LIMIT 1").first();
-
 const normId = (v) => String(v ?? "").replace(/-/g, "").toLowerCase();
 
 /**
  * Notion → D1 狀態同步（只動狀態，且只依 Notion 明確回傳的頁面）。
- * notionStates：Map(頁面 id → 狀態名稱；讀不到狀態者為 undefined/非字串)。id 比對一律去連字號＋小寫。
- * - 只處理 Notion 明確回傳、狀態為 已歸檔／閱讀完畢 且與 D1 不同的項目
+ * notionStates：Map(頁面 id → D1 狀態名稱；讀不到狀態者為 undefined/非字串)。id 比對一律去連字號＋小寫。
+ * - 只處理 Notion 明確回傳、狀態為 已歸檔／閱讀完畢／已放生 且與 D1 不同的項目
  *   （D1 已取消但有 page id 者，Notion 明確回傳時視為先前誤判而還原；使用者 /remove 的項目沒有 page id，不會被對上）
  * - D1 有、Notion 查不到：不改，只回報筆數
- * - 護欄：沒有任何可用狀態，或 D1 現有（已歸檔／閱讀完畢）項目對得上的不到一半 → 整批放棄
+ * - 護欄：沒有任何可用狀態，或 D1 現有（已歸檔／閱讀完畢／已放生）項目對得上的不到一半 → 整批放棄
+ * - 一般狀態變更寫事件（source=manual，代表在 Notion 手動改）；已取消還原屬於修正誤判，不寫事件
  */
-export async function applyNotionStates(db, notionStates, now = new Date().toISOString()) {
+export async function applyNotionStates(db, notionStates, { now = new Date().toISOString(), userId = 0 } = {}) {
+  const SYNCABLE = [STATUS.DONE, STATUS.READ, STATUS.RELEASED];
   const valid = new Map();
-  for (const [id, name] of notionStates) if (name === STATUS.DONE || name === STATUS.READ) valid.set(normId(id), name);
-  const rows = (await db.prepare("SELECT id, status, notion_page_id FROM items WHERE status IN (?,?,?) AND notion_page_id IS NOT NULL").bind(STATUS.DONE, STATUS.READ, STATUS.CANCELLED).all()).results;
+  for (const [id, name] of notionStates) if (SYNCABLE.includes(name)) valid.set(normId(id), name);
+  const rows = (await db.prepare("SELECT id, status, notion_page_id FROM items WHERE status IN (?,?,?,?) AND notion_page_id IS NOT NULL").bind(...SYNCABLE, STATUS.CANCELLED).all()).results;
   const active = rows.filter((r) => r.status !== STATUS.CANCELLED);
   const matchedActive = active.filter((r) => valid.has(normId(r.notion_page_id))).length;
-  const out = { read: 0, unread: 0, restored: 0, notFound: active.length - matchedActive, active: active.length, matched: matchedActive, notionValid: valid.size, aborted: null };
+  const out = { read: 0, unread: 0, released: 0, restored: 0, notFound: active.length - matchedActive, active: active.length, matched: matchedActive, notionValid: valid.size, aborted: null };
   if (!valid.size) return { ...out, aborted: "empty" };
   if (active.length && matchedActive * 2 < active.length) return { ...out, aborted: "low_match" };
   for (const r of rows) {
     const ns = valid.get(normId(r.notion_page_id));
     if (!ns || ns === r.status) continue;
-    if (ns === STATUS.READ) await update(db, r.id, { status: STATUS.READ, read_at: now });
-    else await update(db, r.id, { status: STATUS.DONE, read_at: null });
-    if (r.status === STATUS.CANCELLED) out.restored++;
-    else if (ns === STATUS.READ) out.read++;
-    else out.unread++;
+    await update(db, r.id, { status: ns, read_at: ns === STATUS.READ ? now : null });
+    if (r.status === STATUS.CANCELLED) { out.restored++; continue; }
+    const type = ns === STATUS.READ ? EVENT.DONE : ns === STATUS.RELEASED ? EVENT.RELEASED : EVENT.REVIVED;
+    out[ns === STATUS.READ ? "read" : ns === STATUS.RELEASED ? "released" : "unread"]++;
+    await logEvent(db, { user_id: userId, item_id: r.id, type, source: SOURCE.MANUAL });
   }
   return out;
 }

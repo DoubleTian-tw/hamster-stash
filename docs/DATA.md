@@ -9,16 +9,21 @@
 | `待確認` | `STATUS.PENDING` | 不寫入 | 摘要完成，等待選標籤與重要度 |
 | `已歸檔` | `STATUS.DONE` | `已歸檔` | 已寫入 Notion，等同「待閱讀」 |
 | `閱讀完畢` | `STATUS.READ` | `閱讀完畢` | 已讀完，不再進入每日推播與 `/read` |
+| `已放生` | `STATUS.RELEASED` | `放生` | 從已歸檔放生（不想讀了），不再進入每日推播與 `/read`；可從 `/read` 救回 |
 | `已取消` | `STATUS.CANCELLED` | 不寫入 | 歸檔前點不收藏；重傳同連結會重置原紀錄 |
+
+- D1 狀態 ↔ Notion 值對照以 `NOTION_STATUS`（`src/db.js`）為準；注意 D1 是「已放生」、Notion 是「放生」。
 
 ### 1.2 固定分類值
 - **標籤（`TAGS` in `src/gemini.js`，5 類）**：`AI 新聞`、`技術文章`、`工具與開源`、`課程學習`、`其他`
 - **重要度（`IMPORTANCE` in `src/telegram.js`，3 級）**：`高`、`中`、`低`
 - **平台（`platformOf` in `src/fetcher.js`，4 類）**：`Threads`、`IG`、`FB`、`其他`（依網址網域判斷；不存作者）
+- **事件類型（`EVENT` in `src/db.js`）**：`saved`（新收藏或重新收藏已取消的連結）、`archived`（寫入 Notion 成功）、`pushed`（每日推播送出，每則一筆）、`done`（看完）、`released`（放生）、`snoozed`（下次再說）、`revived`（從已放生／閱讀完畢回到已歸檔）、`summarize_call`（每次呼叫 Gemini 前記一筆，含失敗）
+- **事件來源（`SOURCE` in `src/db.js`）**：`daily`（每日推播卡）、`read`（`/read` 卡與已放生清單）、`manual`（使用者在聊天中收藏／歸檔／觸發摘要，或在 Notion 手動改狀態後經同步偵測）、`weekly`（保留給週彙整互動，第一批尚未使用）
 
 ---
 
-## 2. D1 資料表結構（目前生效至 `0004_reading.sql`）
+## 2. D1 資料表結構（目前生效至 `0005_events.sql`）
 
 ### 2.1 `items`（收藏主表）
 | 欄位 | 型別 | 預設／約束 | 用途 |
@@ -47,9 +52,9 @@
 | `awaiting_screenshot` | INTEGER | NOT NULL DEFAULT 0 | 是否建議補截圖（對應 `needsScreenshot`） |
 | `notion_page_id` | TEXT | | 對應的 Notion 頁面 ID |
 | `notion_url` | TEXT | | Notion 頁面開啟網址 |
-| `last_pushed_at` | TEXT | | 最近一次每日推播或略過的 ISO 時間（排序用） |
-| `read_at` | TEXT | | 標記閱讀完畢的 ISO 時間 |
-| `push_message_id` | INTEGER | | 最新一張推播導讀卡的 Telegram message ID |
+| `last_pushed_at` | TEXT | | 最近一次每日推播或「下次再說」的 ISO 時間（排序用） |
+| `read_at` | TEXT | | 標記閱讀完畢的 ISO 時間（放生或回到已歸檔時清空） |
+| `push_message_id` | INTEGER | | 所屬的最新一張每日推播卡 Telegram message ID（一張卡對應最多 3 則；新推播前全部清空，按過按鈕的該則也清空） |
 | `created_at` | TEXT | NOT NULL | 建立時間（ISO 8601 UTC） |
 
 - **索引**：`idx_items_status_created (status, created_at)`、`idx_items_url_norm (url_norm)`、`idx_items_bot_message (chat_id, bot_message_id)`。
@@ -65,6 +70,20 @@
 | `file_id` | TEXT | | Telegram 照片 file_id（取 ≤1280px） |
 | `created_at` | TEXT | NOT NULL | 建立時間；週日排程清除超過 7 天紀錄 |
 
+### 2.3 `events`（事件紀錄）
+| 欄位 | 型別 | 預設／約束 | 用途 |
+|---|---|---|---|
+| `id` | INTEGER | PK AUTOINCREMENT | 事件 ID |
+| `user_id` | INTEGER | NOT NULL | 使用者 Telegram ID；第一批固定寫 owner（`ALLOWED_TELEGRAM_USER_ID`），留給多人版 |
+| `item_id` | INTEGER | | 對應 `items.id` |
+| `type` | TEXT | NOT NULL | 事件類型（見 1.2） |
+| `source` | TEXT | NOT NULL | 事件來源（見 1.2） |
+| `created_at` | TEXT | NOT NULL | 事件時間（ISO 8601 UTC） |
+
+- **索引**：`idx_events_type_created (type, created_at)`、`idx_events_item (item_id)`。
+- **用途**：週彙整「有下文率」（近 7 天 `done`＋`released` ÷ 近 7 天新增則數）與「待讀量比上週增減」（新增 − `done` − `released` ＋ `revived`）；`/read` 已放生清單依最近 `released` 事件排序；`summarize_call` 供估算 Gemini 免費層用量。
+- Notion 同步造成的狀態變更記 `source=manual`；`已取消` 經同步還原屬修正誤判，不記事件。
+
 ---
 
 ## 3. Notion 資料庫欄位與頁面結構
@@ -78,7 +97,7 @@
 | `摘要` | rich_text | `one_liner \|\| summary` | 上限 2000 字 |
 | `標籤` | select | `selected_tag` | 5 類固定選項 |
 | `重要度` | select | `importance` | `高`／`中`／`低` |
-| `狀態` | select | `已歸檔` → `閱讀完畢` | 歸檔寫 `已歸檔`；點「讀了」PATCH 為 `閱讀完畢` |
+| `狀態` | select | `已歸檔`／`閱讀完畢`／`放生` | 歸檔寫 `已歸檔`；點「看完了」PATCH 為 `閱讀完畢`；點「放生」PATCH 為 `放生`；救回 PATCH 回 `已歸檔`。「放生」選項於第一次寫入時由 Notion 自動新增（需 Integration 有資料庫寫入權限，否則請手動新增此選項） |
 | `日期` | date | 歸檔當天 | `Asia/Taipei`（`YYYY-MM-DD`） |
 | `平台` | select | `platform` | `Threads`／`IG`／`FB`／`其他` |
 
@@ -94,11 +113,14 @@
 
 - **D1 → Notion（即時寫入）**：
   - 歸檔成功才回寫 D1 `status = 已歸檔`、`notion_page_id`、`notion_url`。
-  - 點「✅ 讀了」先 PATCH Notion 為 `閱讀完畢`，成功才更新 D1 `status = 閱讀完畢` 與 `read_at`。
+  - 點「✅ 看完了」先 PATCH Notion 為 `閱讀完畢`，成功才更新 D1 `status = 閱讀完畢` 與 `read_at`。
+  - 點「🫳 放生」先 PATCH Notion 為 `放生`，成功才更新 D1 `status = 已放生`（`read_at` 清空）。
+  - `/read` 救回先 PATCH Notion 為 `已歸檔`，成功才更新 D1 `status = 已歸檔`。
 - **Notion → D1（單向狀態同步，`syncFromNotion`）**：
-  - 僅同步 `status` 欄位；分別以 `select equals` 分頁查詢 `已歸檔` 與 `閱讀完畢`。
+  - 僅同步 `status` 欄位；分別以 `select equals` 分頁查詢 `已歸檔`、`閱讀完畢` 與 `放生`（`放生` 查詢回 400 時視為 0 筆，因選項可能尚未建立）。
   - 比對鍵：`notion_page_id` 與 Notion 頁面 ID 一律去連字號轉小寫比對。
-  - `read_at`：同步為 `閱讀完畢` 時寫入 `read_at`；同步改回 `已歸檔` 時清空 `read_at`（設為 `NULL`）。
+  - `read_at`：同步為 `閱讀完畢` 時寫入 `read_at`；同步為 `已歸檔` 或 `已放生` 時清空 `read_at`（設為 `NULL`）。
+  - 狀態變更寫入 `events`（`done`／`released`／`revived`，`source=manual`）。
   - 護欄：Notion 查不到不改 D1；有效結果 0 筆或 D1 有效項目匹配率低於 50% 整批中止；D1 若為 `已取消` 但有 `notion_page_id` 且 Notion 明確回傳狀態時自動還原（`/remove` 移除者無 `notion_page_id` 不受影響）。
 - **下階段資料隔離預告（第一階段 3–5 位親友）**：
-  - 現行 `findByNorm`、`nextToRead`、`listOpen`、`buildDigest` 與 `syncFromNotion` 皆為單人設計；啟動第一階段多人版時，須新增使用者設定對應（Telegram ID ↔ 各自 Notion token／data_source_id）並將所有查詢、去重、排程與同步改為依使用者（`chat_id`／`user_id`）隔離。
+  - 現行 `findByNorm`、`nextToReadList`、`listOpen`、`listReleased`、`buildDigest`、`countEventsSince` 與 `syncFromNotion` 皆為單人設計；啟動第一階段多人版時，須新增使用者設定對應（Telegram ID ↔ 各自 Notion token／data_source_id）並將所有查詢、去重、排程與同步改為依使用者（`chat_id`／`user_id`）隔離。
