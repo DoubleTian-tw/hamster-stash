@@ -7,8 +7,8 @@ const strArr = (d) => ({ type: "array", items: { type: "string" }, description: 
 export const SCHEMA = {
   type: "object",
   properties: {
-    title: { type: "string", description: "20–30 字，格式「主題：關鍵結論或數字」" },
-    one_liner: { type: "string", description: "40 字內，這篇在講什麼、讀完得到什麼" },
+    title: { type: "string", description: "20–30 字，格式「主題：關鍵結論或數字」；不得有連續重複的詞" },
+    one_liner: { type: "string", description: "40 字內，這篇在講什麼、讀完得到什麼；不得有連續重複的詞" },
     key_points: { ...strArr("3–5 條，每條 40 字內，含具體資訊"), maxItems: 5 },
     list_items: { ...strArr("原文清單或步驟，依序列出，每項 40 字內，最多 12 項，沒有則空陣列"), maxItems: 12 },
     cautions: strArr("原文提到的限制、費用、時效、風險、前提；沒有則空陣列"),
@@ -26,6 +26,7 @@ export const SYS = `你是個人收藏的整理助手。只根據我提供的貼
 欄位規則：
 - title：20–30 字，格式「主題：關鍵結論或數字」。不含作者、帳號、平台名、emoji，也不要出現「貼文」「分享」字樣。
 - one_liner：40 字內，說明這篇在講什麼、讀完得到什麼。
+- title 與 one_liner 不得出現連續重複的詞（例如「免費免費」「推出推出」），寫完請檢查一遍。
 - key_points：3–5 條，每條 40 字內，要有具體資訊（數字、名稱、結論）。
 - list_items：原文若有清單或步驟，依原順序完整列出，每項 40 字內，最多 12 項；沒有就回傳空陣列。
 - cautions：原文提到的限制、費用、時效、風險、前提；沒有就回傳空陣列。
@@ -40,6 +41,9 @@ export const SYS = `你是個人收藏的整理助手。只根據我提供的貼
 - reason：一句話說明缺什麼或為何不需要補。
 
 不要評論貼文本身（不寫「貼文提到」「文字被截斷」「附圖」），完整性只放在 is_truncated、needsScreenshot 與 reason。內容被截斷時，只整理看得到的部分，不要推測後半段。內容本質是影片（例如 Instagram Reel，只有貼文文字沒有影片內容）、截圖補不到時，needsScreenshot 設 false，並在 reason 寫「影片內容無法由截圖補足」。Threads 只抓得到首則貼文，後續串文看不到。`;
+
+/** 2–4 個中文字原封不動連續出現兩次者只留一次（免費免費→免費）；單字疊字（慢慢、看看）不動 */
+export const dedupeRepeat = (s) => String(s).replace(/([\u4e00-\u9fff]{2,4})\1/g, "$1");
 
 export class GeminiError extends Error {
   constructor(kind, status) { super(kind); this.kind = kind; this.status = status; }
@@ -101,8 +105,8 @@ export function normalize(out) {
   for (const t of TAGS) if (tags.length < 2 && !tags.includes(t)) tags.push(t);
   if (typeof out.title !== "string" || !out.title.trim() || typeof out.one_liner !== "string" || !out.one_liner.trim()) throw new GeminiError("parse");
   return {
-    title: out.title.trim(),
-    one_liner: out.one_liner.trim(),
+    title: dedupeRepeat(out.title.trim()),
+    one_liner: dedupeRepeat(out.one_liner.trim()),
     key_points: arr(out.key_points, 5),
     list_items: arr(out.list_items, 12),
     cautions: arr(out.cautions, 10),

@@ -1,10 +1,10 @@
 import { STATUS, EVENT, DEPTH, countByStatus, archivedSince, countEventsSince, countEventsByDepthSince, deepSessionStats, countUnreadByDepth, listInProgress, depthOf } from "./db.js";
-import { clip } from "./telegram.js";
+import { clip, safeTitle } from "./telegram.js";
 import { COMMAND_LINE } from "./commands.js";
 import { COPY, weeklyOpen } from "./copy.js";
 
 const M = COPY.msg;
-import { itemTitle, taipeiDate } from "./notion.js";
+import { taipeiDate } from "./notion.js";
 
 const ORDER = { 高: 0, 中: 1, 低: 2 };
 const MARK = { [STATUS.READ]: "✅ ", [STATUS.RELEASED]: "🫳 " };
@@ -35,12 +35,12 @@ export async function buildDigest(db, now = new Date()) {
   const unreadLine = M.digestUnread(unread, signed(delta));
   const deepLines = [
     M.digestDeep(deepUnread, sessions.sessions, sessions.followed),
-    inProgress.length ? `${M.digestInProgressHead}\n${inProgress.map((it) => `• ${itemTitle(it)}`).join("\n")}` : M.digestInProgressNone,
+    inProgress.length ? `${M.digestInProgressHead}\n${inProgress.map((it) => `• ${safeTitle(it)}`).join("\n")}` : M.digestInProgressNone,
   ];
   const read = ev[EVENT.DONE] || 0, drop = ev[EVENT.RELEASED] || 0;
   const open = weeklyOpen(read, drop, now);
   done.sort((a, b) => (ORDER[a.importance] ?? 9) - (ORDER[b.importance] ?? 9) || a.created_at.localeCompare(b.created_at));
-  const newList = done.map((it) => `\n${MARK[it.status] || ""}【${it.importance}】${itemTitle(it)}\n${M.digestTag(it.selected_tag)}${it.url ? "\n" + it.url : ""}`);
+  const newList = done.map((it) => `\n${MARK[it.status] || ""}【${it.importance}】${safeTitle(it)}\n${M.digestTag(it.selected_tag)}${it.url ? "\n" + it.url : ""}`);
 
   // 低能量週（看完＋放生都沒有）：只有一句無壓力的話，不列待閱讀總數、有下文率與上週比較，也不出現「0 則」
   if (read + drop === 0) {

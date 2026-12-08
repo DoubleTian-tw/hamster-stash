@@ -1,5 +1,5 @@
 import * as db from "./db.js";
-import { formatReading, clip, TG_LIMIT } from "./telegram.js";
+import { formatReading, clip, TG_LIMIT, noCmd, safeTitle } from "./telegram.js";
 import { itemTitle, describeNotionError } from "./notion.js";
 import { TAGS } from "./gemini.js";
 import { COPY, feedbackRead, feedbackRelease, feedbackSnooze, dayDone, dailyOpen, deepOpen } from "./copy.js";
@@ -124,9 +124,9 @@ export function formatPush(items, now = new Date()) {
   const per = Math.floor((TG_LIMIT - 40) / items.length) - 4;
   const blocks = items.map((it, i) => {
     const kp = parseArr(it.key_points).slice(0, 3);
-    const lines = [`${i + 1}. ⚡ ${it.title || itemTitle(it)}`, `${it.selected_tag || "其他"}｜${it.importance || "—"}｜${it.platform || "其他"}`];
-    if (it.one_liner || it.summary) lines.push(it.one_liner || it.summary);
-    if (kp.length) lines.push(...kp.map((p) => `• ${p}`));
+    const lines = [`${i + 1}. ⚡ ${it.title ? noCmd(it.title) : safeTitle(it)}`, `${it.selected_tag || "其他"}｜${it.importance || "—"}｜${it.platform || "其他"}`];
+    if (it.one_liner || it.summary) lines.push(noCmd(it.one_liner || it.summary));
+    if (kp.length) lines.push(...kp.map((p) => `• ${noCmd(p)}`));
     const link = linkOf(it) ? `\n🔗 ${linkOf(it)}` : "";
     return clip(lines.join("\n"), Math.max(per - link.length, 100)) + link;
   });
@@ -149,8 +149,8 @@ export async function sendReadingCard(env, d, chat, item, ctx = "r") {
 /** 深讀時段訊息：上次挑的（進行中）在上，下面是候選；每則一顆標題按鈕 */
 export function formatDeepSession(inProgress, candidates, now = new Date()) {
   const lines = [deepOpen(now)];
-  if (inProgress.length) lines.push("", M.deepInProgressHead, ...inProgress.map((it, i) => `${i + 1}. ${itemTitle(it)}`));
-  if (candidates.length) lines.push("", M.deepCandidatesHead(DEEP_LIST), ...candidates.map((it, i) => `${i + 1}. 【${it.importance || "—"}】${itemTitle(it)}`));
+  if (inProgress.length) lines.push("", M.deepInProgressHead, ...inProgress.map((it, i) => `${i + 1}. ${safeTitle(it)}`));
+  if (candidates.length) lines.push("", M.deepCandidatesHead(DEEP_LIST), ...candidates.map((it, i) => `${i + 1}. 【${it.importance || "—"}】${safeTitle(it)}`));
   lines.push("", M.deepFoot(db.MAX_IN_PROGRESS));
   return clip(lines.join("\n"));
 }
@@ -229,7 +229,7 @@ async function showLevel(env, d, chat, depth, level, page = 0, msgId = null) {
   const rows = await db.listUnreadByImportance(env.DB, level, PAGE_SIZE, depth, page * PAGE_SIZE);
   const pg = pager(page, total, (n) => `rp:${DCODE[depth]}:${level}:${n}`);
   const mark = (r) => (r.in_progress_at ? "🚧 " : "");
-  const text = clip(`${M.readLevelHead(db.depthLabel(depth), level)}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${mark(r)}${itemTitle(r)}`).join("\n") + `\n\n${pg.line}`);
+  const text = clip(`${M.readLevelHead(db.depthLabel(depth), level)}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${mark(r)}${safeTitle(r)}`).join("\n") + `\n\n${pg.line}`);
   const kb = rows.map((r) => [{ text: itemTitle(r).slice(0, 20), callback_data: `rv:${r.id}` }]);
   if (pg.nav.length) kb.push(pg.nav);
   await putList(d, chat, msgId, text, { inline_keyboard: kb });
@@ -243,7 +243,7 @@ async function showReleased(env, d, chat, page = 0, msgId = null) {
   page = Math.min(Math.max(0, page), pages - 1);
   const rows = await db.listReleased(env.DB, PAGE_SIZE, page * PAGE_SIZE);
   const pg = pager(page, total, (n) => `rq:${n}`);
-  const text = clip(`${M.releasedHead}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${itemTitle(r)}`).join("\n") + `\n\n${pg.line}`);
+  const text = clip(`${M.releasedHead}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${safeTitle(r)}`).join("\n") + `\n\n${pg.line}`);
   const kb = rows.map((r) => [{ text: `↩️ ${itemTitle(r).slice(0, 18)}`, callback_data: `rb:${r.id}` }]);
   if (pg.nav.length) kb.push(pg.nav);
   await putList(d, chat, msgId, text, { inline_keyboard: kb });
@@ -300,7 +300,7 @@ async function finish(kind, item, src, cb, env, d) {
     return;
   }
   await d.tg.answerCallback(cb.id);
-  await d.tg.editText(chat, msgId, `${line}\n${itemTitle(item)}`).catch(() => {});
+  await d.tg.editText(chat, msgId, `${line}\n${safeTitle(item)}`).catch(() => {});
   const links = doneButtons(item);
   if (links) await d.tg.editReplyMarkup(chat, msgId, links).catch(() => {});
 }
@@ -322,7 +322,7 @@ async function revive(item, cb, env, d) {
   await db.update(env.DB, item.id, { status: STATUS.DONE, read_at: null });
   await logEvent(env, item.id, EVENT.REVIVED, SOURCE.READ);
   await d.tg.answerCallback(cb.id, M.revivedToast);
-  await d.tg.sendMessage(chat, M.revived(itemTitle(item)), doneButtons(item) ? { reply_markup: doneButtons(item) } : {});
+  await d.tg.sendMessage(chat, M.revived(safeTitle(item)), doneButtons(item) ? { reply_markup: doneButtons(item) } : {});
 }
 
 /** 消化方式寫回 Notion：資料庫有「消化方式」select 欄位才寫；任何失敗只記 log，不影響主流程（D1 為準） */
@@ -349,7 +349,7 @@ async function pickInProgress(env, item, source) {
 async function sayFull(env, d, cb, chat) {
   const cur = await db.listInProgress(env.DB);
   await d.tg.answerCallback(cb.id, M.deepFullToast(db.MAX_IN_PROGRESS));
-  await d.tg.sendMessage(chat, `${COPY.persona.deepFull(db.MAX_IN_PROGRESS)}\n${M.deepFullHint}\n` + cur.map((it, i) => `${i + 1}. ${itemTitle(it)}`).join("\n"), {
+  await d.tg.sendMessage(chat, `${COPY.persona.deepFull(db.MAX_IN_PROGRESS)}\n${M.deepFullHint}\n` + cur.map((it, i) => `${i + 1}. ${safeTitle(it)}`).join("\n"), {
     reply_markup: { inline_keyboard: cur.map((it) => [{ text: `🚧 ${itemTitle(it)}`.slice(0, 40), callback_data: `dv:${it.id}` }]) },
   });
 }
@@ -378,7 +378,7 @@ async function snoozeDeep(item, cb, env, d, chat, msgId) {
   await logEvent(env, item.id, EVENT.SNOOZED, SOURCE.DEEP);
   const line = feedbackSnooze();
   await d.tg.answerCallback(cb.id, line);
-  await d.tg.editText(chat, msgId, `${line}\n${M.snoozeKeepsProgress}\n${itemTitle(item)}`, doneButtons(item) ?? { inline_keyboard: [] }).catch(() => {});
+  await d.tg.editText(chat, msgId, `${line}\n${M.snoozeKeepsProgress}\n${safeTitle(item)}`, doneButtons(item) ?? { inline_keyboard: [] }).catch(() => {});
 }
 
 /** dt：導讀卡切換快讀／深讀；切成快讀會清掉進行中 */

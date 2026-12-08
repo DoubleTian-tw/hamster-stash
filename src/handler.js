@@ -1,6 +1,6 @@
 import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
 import { summarize, classifyDepth, friendlyGeminiError, TAGS } from "./gemini.js";
-import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip } from "./telegram.js";
+import { createTelegram, keyboard, pickPhoto, IMPORTANCE, formatSummary, pendingMenu, pendingMenuText, linkOf, linkText, clip, safeTitle } from "./telegram.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
 import { COPY, confirmOpen, archived } from "./copy.js";
 import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects, describeNotionError, notionCheck } from "./notion.js";
@@ -132,7 +132,7 @@ async function showMenu(env, d, msg, { kind, content, fileId }) {
 }
 
 async function listBody(title, rows, withTime) {
-  return clip(`${title}\n` + rows.map((r, i) => `${i + 1}. ${itemTitle(r)}${withTime ? `（${tpe(r.created_at)}）` : ""}\n   ${linkText(r)}`).join("\n"));
+  return clip(`${title}\n` + rows.map((r, i) => `${i + 1}. ${safeTitle(r)}${withTime ? `（${tpe(r.created_at)}）` : ""}\n   ${linkText(r)}`).join("\n"));
 }
 
 async function sendStart(env, d, chat) {
@@ -164,7 +164,7 @@ async function handleMessage(msg, env, d) {
       const rows = await db.listOpen(env.DB, 5);
       if (!rows.length) return void (await d.tg.sendMessage(chat, P.pendingEmpty));
       const more = (await db.countOpen(env.DB)) - rows.length;
-      const label = (r) => `${itemTitle(r)}${r.status === db.STATUS.UNSUMMARIZED ? M.unsummarized : ""}`;
+      const label = (r) => `${safeTitle(r)}${r.status === db.STATUS.UNSUMMARIZED ? M.unsummarized : ""}`;
       let body = clip(`${P.pendingOpen}\n` + rows.map((r, i) => `${i + 1}. ${label(r)}（${tpe(r.created_at)}）\n   ${linkText(r)}`).join("\n"), 4096 - 40);
       if (more > 0) body += `\n${M.pendingMore(more)}`;
       const kb = rows.map((r) => [r.status === db.STATUS.UNSUMMARIZED
@@ -245,7 +245,7 @@ async function sortDepth(env, d, chat, all) {
     }
   }
   const left = todo.length - quick.length - deep.length;
-  const list = (arr) => arr.map((it, i) => `${i + 1}. ${itemTitle(it)}${changed.has(it.id) ? M.sortWas(changed.get(it.id)) : ""}`).join("\n");
+  const list = (arr) => arr.map((it, i) => `${i + 1}. ${safeTitle(it)}${changed.has(it.id) ? M.sortWas(changed.get(it.id)) : ""}`).join("\n");
   const lines = [M.sortDone(all, quick.length, deep.length, changed.size)];
   if (deep.length) lines.push("", `📖 深讀（${deep.length}）`, list(deep));
   if (quick.length) lines.push("", `⚡ 快讀（${quick.length}）`, list(quick));
@@ -308,7 +308,7 @@ async function handleRemoveCallback(kind, id, origin, cb, env, d) {
   if (item.status === db.STATUS.CANCELLED) return void (await d.tg.answerCallback(cb.id, M.alreadyCancelled));
   await d.tg.answerCallback(cb.id);
   if (kind === "rm") {
-    return void (await d.tg.sendMessage(chat, M.removeAsk(itemTitle(item), linkText(item)), { reply_markup: { inline_keyboard: [[{ text: B.confirm, callback_data: origin ? `rmy:${item.id}:${origin}` : `rmy:${item.id}` }, { text: B.back, callback_data: `rmn:${item.id}` }]] } }));
+    return void (await d.tg.sendMessage(chat, M.removeAsk(safeTitle(item), linkText(item)), { reply_markup: { inline_keyboard: [[{ text: B.confirm, callback_data: origin ? `rmy:${item.id}:${origin}` : `rmy:${item.id}` }, { text: B.back, callback_data: `rmn:${item.id}` }]] } }));
   }
   if (kind === "rmn") {
     await d.tg.editText(chat, msgId, M.removeKept).catch(() => {});

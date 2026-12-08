@@ -1,6 +1,7 @@
 import { MENU_COMMANDS } from "./commands.js";
 import { DEPTH, depthOf, depthLabel } from "./db.js";
 import { COPY } from "./copy.js";
+import { itemTitle } from "./notion.js";
 
 const { buttons: B, msg: M } = COPY;
 
@@ -10,6 +11,15 @@ export function clip(s, n = TG_LIMIT) {
   s = String(s ?? "");
   return s.length <= n ? s : s.slice(0, n - 1) + "…";
 }
+
+/**
+ * 收藏內容（標題、一句話、重點、清單、注意事項）送出 Telegram 前，把「/指令」樣式的半形斜線換成全形「／」，
+ * 避免被 Telegram 自動轉成可點的藍色指令。斜線後接英文字母、且前面不是英數字、冒號、斜線、點才轉換
+ * （網址、and/or、1/2 不動）。只用在送出時；D1 與 Notion 存原文。Bot 自己的 /help、/start 等文案不要用。
+ */
+export const noCmd = (s) => String(s ?? "").replace(/(https?:\/\/\S+)|(?<![A-Za-z0-9:/.])\/(?=[A-Za-z])/g, (m, url) => url || "／");
+/** 收藏的標題（含後備）送 Telegram 用 */
+export const safeTitle = (item) => noCmd(itemTitle(item));
 
 export function createTelegram(env) {
   // TELEGRAM_API_BASE 僅供本機 wrangler dev 指向假 Telegram 伺服器走流程；正式環境不設定
@@ -83,9 +93,9 @@ export function formatSummary(item, r, opener) {
   const lines = opener ? [opener, ""] : [];
   if (linkOf(item)) lines.push(`🔗 ${linkOf(item)}`, "");
   if (item.is_truncated) lines.push(M.summaryTruncated, "");
-  lines.push(`📌 ${item.title}`, "", item.one_liner || item.summary || "");
+  lines.push(`📌 ${noCmd(item.title)}`, "", noCmd(item.one_liner || item.summary || ""));
   const kp = parseArr(item.key_points).slice(0, 3);
-  if (kp.length) lines.push("", ...kp.map((p) => `• ${p}`));
+  if (kp.length) lines.push("", ...kp.map((p) => `• ${noCmd(p)}`));
   if (r?.needsScreenshot) lines.push("", M.summaryIncomplete);
   lines.push("", M.summaryDepth(depthLabel(depthOf(item))), M.summaryChoose);
   return lines.join("\n");
@@ -93,7 +103,7 @@ export function formatSummary(item, r, opener) {
 
 export function pendingMenuText(items) {
   if (!items.length) return `${M.pendingMenuAsk}\n${M.pendingMenuNone}`;
-  return clip(`${M.pendingMenuAsk}\n` + items.map((it, i) => `${i + 1}. ${it.title || M.untitled}\n   ${linkText(it)}`).join("\n"));
+  return clip(`${M.pendingMenuAsk}\n` + items.map((it, i) => `${i + 1}. ${noCmd(it.title) || M.untitled}\n   ${linkText(it)}`).join("\n"));
 }
 
 export function pendingMenu(pid, items) {
@@ -105,12 +115,12 @@ export function pendingMenu(pid, items) {
 /** 導讀卡（每日推播與 /read 共用）：全部重點、清單、注意事項都來自 D1。超過 4096 字截斷並指向 Notion。 */
 export function formatReading(item) {
   const kp = parseArr(item.key_points), li = parseArr(item.list_items), ca = parseArr(item.cautions);
-  const lines = [`📖 ${item.title || M.untitledItem}`, `${item.selected_tag || "其他"}｜${item.importance || "—"}｜${item.platform || "其他"}｜${depthLabel(depthOf(item))}${item.in_progress_at ? `｜${M.inProgress}` : ""}`];
+  const lines = [`📖 ${noCmd(item.title) || M.untitledItem}`, `${item.selected_tag || "其他"}｜${item.importance || "—"}｜${item.platform || "其他"}｜${depthLabel(depthOf(item))}${item.in_progress_at ? `｜${M.inProgress}` : ""}`];
   if (item.is_truncated) lines.push("", M.summaryTruncated);
-  if (item.one_liner || item.summary) lines.push("", item.one_liner || item.summary);
-  if (kp.length) lines.push("", M.readingKeyPoints, ...kp.map((p) => `• ${p}`));
-  if (li.length) lines.push("", M.readingList, ...li.map((x, i) => `${i + 1}. ${x}`));
-  if (ca.length) lines.push("", M.readingCautions, ...ca.map((x) => `• ${x}`));
+  if (item.one_liner || item.summary) lines.push("", noCmd(item.one_liner || item.summary));
+  if (kp.length) lines.push("", M.readingKeyPoints, ...kp.map((p) => `• ${noCmd(p)}`));
+  if (li.length) lines.push("", M.readingList, ...li.map((x, i) => `${i + 1}. ${noCmd(x)}`));
+  if (ca.length) lines.push("", M.readingCautions, ...ca.map((x) => `• ${noCmd(x)}`));
   const link = linkOf(item) ? `\n\n🔗 ${linkOf(item)}` : "";
   const body = lines.join("\n");
   if (body.length + link.length <= TG_LIMIT) return body + link;
