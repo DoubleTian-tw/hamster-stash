@@ -18,13 +18,15 @@
 - **標籤（`TAGS` in `src/gemini.js`，5 類）**：`AI 新聞`、`技術文章`、`工具與開源`、`課程學習`、`其他`
 - **重要度（`IMPORTANCE` in `src/telegram.js`，3 級）**：`高`、`中`、`低`
 - **平台（`platformOf` in `src/fetcher.js`，4 類）**：`Threads`、`IG`、`FB`、`其他`（依網址網域判斷；不存作者）
-- **消化方式（`DEPTH` in `src/db.js`）**：`快讀`（看摘要就夠）、`深讀`（要找時間看原文或動手做）；`items.depth` 為 NULL（既有項目尚未補標）視同快讀。
-- **事件類型（`EVENT` in `src/db.js`）**：`saved`（新收藏或重新收藏已取消的連結）、`archived`（寫入 Notion 成功）、`pushed`（每日推播送出，每則一筆）、`done`（看完）、`released`（放生）、`snoozed`（下次再說）、`revived`（從已放生／閱讀完畢回到已歸檔）、`summarize_call`（每次呼叫 Gemini 前記一筆，含失敗；`/sort` 每則也記一筆）、`picked`（深讀挑成進行中）、`depth_changed`（切換消化方式，含編輯面板與確認卡）、`edited`（單篇編輯重要度或分類）
+- **時長（`DEPTH` in `src/db.js`）**：`短讀`（<5 分鐘）、`中讀`（5–15）、`長讀`（>15）；`items.depth` 沿用（Notion 欄位仍叫「消化方式」）。舊值 `快讀`／`深讀` 與 NULL 視為**尚未分類**（`depth_rubric` <3 同），不進每日推播與 `/read`，由 `/sort all` 重判。分鐘換算見 `src/estimate.js`（SPEC §2.5）。
+- **內容類型（`CONTENT_TYPES` in `src/estimate.js`，6 類）**：`新聞資訊`、`資源清單`、`工具教學`、`工具介紹`、`概念課程`、`觀點心得`。
+- **在乎清單（`CARE_LIST` in `src/profile.js`）**：高／中／低三級的主題常數，給 LLM 判重要度；第二批多人時改存 users 表。
+- **事件類型（`EVENT` in `src/db.js`）**：`saved`（新收藏或重新收藏已取消的連結）、`archived`（寫入 Notion 成功）、`pushed`（每日推播送出，每則一筆）、`done`（看完）、`released`（放生）、`snoozed`（下次再說）、`revived`（從已放生／閱讀完畢回到已歸檔）、`summarize_call`（每次呼叫 Gemini 前記一筆，含失敗；`/sort` 每則也記一筆）、`picked`（深讀挑成進行中）、`depth_changed`（切換時長，含編輯面板與確認卡）、`edited`（單篇編輯重要度或分類，或在確認卡改了重要度；`/sort all` 不覆蓋這類項目的重要度）
 - **事件來源（`SOURCE` in `src/db.js`）**：`daily`（每日推播卡）、`read`（`/read` 卡與已放生清單）、`manual`（使用者在聊天中收藏／歸檔／觸發摘要，或在 Notion 手動改狀態後經同步偵測）、`weekly`（保留給週彙整互動，尚未使用）、`deep`（深讀時段的卡片與按鈕）
 
 ---
 
-## 2. D1 資料表結構（目前生效至 `0007_depth_rubric.sql`）
+## 2. D1 資料表結構（目前生效至 `0008_three_level.sql`）
 
 ### 2.1 `items`（收藏主表）
 | 欄位 | 型別 | 預設／約束 | 用途 |
@@ -47,8 +49,8 @@
 | `cautions` | TEXT | | JSON 陣列（限制、費用、風險等注意事項） |
 | `is_truncated` | INTEGER | NOT NULL DEFAULT 0 | 原文是否被截斷（0／1） |
 | `candidate_tags` | TEXT | | JSON 陣列（2 個 AI 候選標籤） |
-| `selected_tag` | TEXT | | 使用者選定的標籤 |
-| `importance` | TEXT | | 使用者選定的重要度（`高`／`中`／`低`） |
+| `selected_tag` | TEXT | | 標籤；摘要時預選 LLM 第一個候選，按「收下」歸檔時的值 |
+| `importance` | TEXT | | 重要度（`高`／`中`／`低`）；摘要時預選 LLM 建議，`/sort` 會重判 |
 | `status` | TEXT | NOT NULL DEFAULT `'未摘要'` | 收藏狀態（見 1.1） |
 | `awaiting_screenshot` | INTEGER | NOT NULL DEFAULT 0 | 是否建議補截圖（對應 `needsScreenshot`） |
 | `notion_page_id` | TEXT | | 對應的 Notion 頁面 ID |
@@ -56,9 +58,14 @@
 | `last_pushed_at` | TEXT | | 最近一次每日推播或「下次再說」的 ISO 時間（排序用） |
 | `read_at` | TEXT | | 標記閱讀完畢的 ISO 時間（放生或回到已歸檔時清空） |
 | `push_message_id` | INTEGER | | 所屬的最新一張每日推播卡 Telegram message ID（一張卡對應最多 3 則；新推播前全部清空，按過按鈕的該則也清空） |
-| `depth` | TEXT | | 消化方式（`快讀`／`深讀`）；Gemini 摘要時判斷，使用者可切換；NULL＝尚未補標，視同快讀（`0006`） |
-| `in_progress_at` | TEXT | | 深讀「進行中」的挑選時間；NULL＝沒在進行中，最多同時 2 則；看完、放生、切成快讀或 Notion 同步離開已歸檔時清空（`0006`） |
-| `depth_rubric` | INTEGER | | 該項目的 `depth` 是依第幾版判斷準則判的（`DEPTH_RUBRIC` in `src/db.js`，目前 2）；NULL＝舊準則。`/sort all` 只重判版本較低且未被手動改過的項目，Gemini 摘要與 `/sort` 判完會寫入目前版本（`0007`） |
+| `depth` | TEXT | | 時長（`短讀`／`中讀`／`長讀`）；摘要時由程式換算，使用者可改；舊值快讀／深讀或 NULL＝尚未分類（`0006`、`0008` 改值） |
+| `in_progress_at` | TEXT | | 深讀「進行中」的挑選時間；NULL＝沒在進行中，最多同時 2 則；看完、放生、切成短讀或 Notion 同步離開已歸檔時清空（`0006`） |
+| `depth_rubric` | INTEGER | | 該項目的 `depth` 是依第幾版準則判的（`DEPTH_RUBRIC` in `src/db.js`，目前 3）；NULL 或 <3＝舊準則（尚未分類）。`/sort all` 只重判版本較低的項目，摘要與 `/sort` 判完會寫入目前版本（`0007`） |
+| `content_type` | TEXT | | 內容類型（6 類，見 1.2）；LLM 判斷（`0008`） |
+| `est_minutes` | INTEGER | | 預估閱讀分鐘（程式依類型＋字數換算；手動改時長時改為該級中位數 3／10／30）（`0008`） |
+| `hands_on_minutes` | INTEGER | | 工具教學照做的預估分鐘，其他類型 0（`0008`） |
+| `importance_reason` | TEXT | | LLM 給重要度的一句話理由；使用者改重要度時清空（`0008`） |
+| `importance_prev` | TEXT | | `/sort` 重判重要度前的舊值，可還原：`UPDATE items SET importance=importance_prev WHERE importance_prev IS NOT NULL`（`0008`） |
 | `created_at` | TEXT | NOT NULL | 建立時間（ISO 8601 UTC） |
 
 - **索引**：`idx_items_status_created (status, created_at)`、`idx_items_url_norm (url_norm)`、`idx_items_bot_message (chat_id, bot_message_id)`。
@@ -85,7 +92,7 @@
 | `created_at` | TEXT | NOT NULL | 事件時間（ISO 8601 UTC） |
 
 - **索引**：`idx_events_type_created (type, created_at)`、`idx_events_item (item_id)`。
-- **用途**：週彙整「快讀有下文率」（近 7 天快讀項目的 `done`＋`released` ÷ 近 7 天新增快讀則數）、深讀時段統計（`picked`＋`source=deep` 依台灣日期分組）與「待讀量比上週增減」（新增 − `done` − `released` ＋ `revived`）；`/read` 已放生清單依最近 `released` 事件排序；`summarize_call` 供估算 Gemini 免費層用量。
+- **用途**：週彙整「短讀有下文率」（近 7 天短讀項目的 `done`＋`released` ÷ 近 7 天新增短讀則數）、深讀時段統計（`picked`＋`source=deep` 依台灣日期分組）與「待讀量比上週增減」（新增 − `done` − `released` ＋ `revived`）；`/read` 已放生清單依最近 `released` 事件排序；`summarize_call` 供估算 Gemini 免費層用量。
 - Notion 同步造成的狀態變更記 `source=manual`；`已取消` 經同步還原屬修正誤判，不記事件。
 
 ---
@@ -104,7 +111,7 @@
 | `狀態` | select | `已歸檔`／`閱讀完畢`／`放生` | 歸檔寫 `已歸檔`；點「看完了」PATCH 為 `閱讀完畢`；點「放生」PATCH 為 `放生`；救回 PATCH 回 `已歸檔`。「放生」選項於第一次寫入時由 Notion 自動新增（需 Integration 有資料庫寫入權限，否則請手動新增此選項） |
 | `日期` | date | 歸檔當天 | `Asia/Taipei`（`YYYY-MM-DD`） |
 | `平台` | select | `platform` | `Threads`／`IG`／`FB`／`其他` |
-| `消化方式` | select（選填，**需手動新增**，選項 `快讀`／`深讀`） | `depth` | **只有資料庫已有此欄位才寫入**（歸檔、編輯、補標時；以 `GET data_sources/{id}` 檢查欄位存在且型別為 select），沒有就只存 D1；Bot 不建立欄位。建頁被 400 點名（或疑似）此欄位時，會拿掉它重試一次，歸檔不失敗 |
+| `消化方式` | select（選填，**需手動新增並把選項改為** `短讀`／`中讀`／`長讀`） | `depth` | **只有資料庫已有此欄位且三個選項齊全才寫入**（歸檔、編輯、`/sort` 重判時；以 `GET data_sources/{id}` 檢查型別為 select 且選項含三級，因為 Notion 寫入不存在的選項會自動新增），沒有就只存 D1；Bot 不建立欄位或選項。建頁被 400 點名（或疑似）此欄位時，會拿掉它重試一次，歸檔不失敗 |
 
 - **頁面內文區塊順序（單頁上限 100 blocks）**：
   1. 若 `is_truncated = 1`：段落 `⚠️ 原文被截斷，可能不完整`

@@ -27,7 +27,7 @@ describe("/pending 按鈕", () => {
     expect(card.text.split("\n").slice(0, 3).join("\n")).toContain("原文被截斷");
     expect(card.text).toContain(`🔗 ${U}`);
     const kb = card.extra.reply_markup.inline_keyboard.flat().map((b) => b.text);
-    expect(kb).toEqual(expect.arrayContaining(["AI 新聞", "其他標籤…", "重要度 高", "🗑 不收藏"]));
+    expect(kb).toEqual(expect.arrayContaining(["✅ AI 新聞", "其他標籤…", "重要度 高", "✅ 收下", "🗑 不收藏"]));
     expect(d.tg.editText).toHaveBeenCalledWith(42, oldMid, expect.stringContaining("已移到下方"));
     expect(rows(db)[0].bot_message_id).not.toBe(oldMid);
     // 舊卡按鈕失效
@@ -37,12 +37,12 @@ describe("/pending 按鈕", () => {
     expect(answer.mock.calls.at(-1)[1]).toContain("已更新");
     expect(archive).not.toHaveBeenCalled();
   });
-  it("在新卡選完標籤與重要度即歸檔", async () => {
+  it("在新卡按「收下」即歸檔", async () => {
     const db = makeDb(), d = makeDeps();
     await send(db, d, msg(U));
     await send(db, d, cb("pc:1"));
     const mid = rows(db)[0].bot_message_id;
-    await send(db, d, cb("t:1:0", mid)); await send(db, d, cb("p:1:中", mid));
+    await send(db, d, cb("ok:1", mid));
     expect(rows(db)[0].status).toBe("已歸檔");
   });
   it("最多 5 筆＋還有 N 筆；未摘要標註且按鈕為重新摘要", async () => {

@@ -4,7 +4,7 @@ import worker from "../src/index.js";
 import { makeDb, makeDeps, ENV, msg } from "./helpers.js";
 
 const add = (db, m, title, imp, status, tag = "其他", url = null) =>
-  db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,original_url,title,selected_tag,importance,status,created_at) VALUES (42,?,?,?,?,?,?,?,?,?)").run(m, "k" + m, url, url, title, tag, imp, status, new Date().toISOString());
+  db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,original_url,title,selected_tag,importance,status,created_at,depth,depth_rubric) VALUES (42,?,?,?,?,?,?,?,?,?,'短讀',3)").run(m, "k" + m, url, url, title, tag, imp, status, new Date().toISOString());
 
 describe("/weekly", () => {
   it("輸出與週日 cron 相同；無副作用（不 setMyCommands、不刪資料）", async () => {

@@ -68,7 +68,7 @@ const persona = {
     (n) => `（探頭）早，挑了 ${n} 則好消化的，趁咖啡還沒涼翻一下：`,
   ],
   deepOpen: [
-    "（雙手捧上）這週的長文清單，挑 1、2 則有興趣的就好，沒空也能直接放生：",
+    "（雙手捧上）這週比較花時間的清單，挑 1、2 則有興趣的就好，沒空也能直接放生：",
     "（抱一疊出來）這幾篇比較有份量，選 1、2 則想看的標起來，其他先放著沒關係：",
   ],
   dayDone: [ // n＝當天那張推播卡的則數（通常 3）
@@ -147,11 +147,12 @@ const buttons = {
   back: "返回",
   moreTags: "其他標籤…",
   importance: (v) => `重要度 ${v}`,
-  depthToggle: (cur, other) => `消化方式：${cur}，點此改${other}`,
   resummarize: (title) => `重新摘要：${title}`,
   saveAsNew: "存成新收藏",
-  quick: (n) => `⚡ 快讀 (${n})`,
-  deep: (n) => `📖 深讀 (${n})`,
+  short: (n) => `⚡ 短讀 (${n})`,
+  mid: (n) => `⏱ 中讀 (${n})`,
+  long: (n) => `📖 長讀 (${n})`,
+  accept: "✅ 收下",
   released: (n) => `🫳 已放生 (${n})`,
   level: (l, n) => `${l} (${n})`,
 };
@@ -162,7 +163,7 @@ const commands = [
   { command: "pending", menu: "查看待確認的收藏", help: "查看待確認的收藏，可直接點選收藏或重新摘要" },
   { command: "save", usage: "內容", menu: "補內容或存純文字", help: "補內容給待補的收藏，或存成新收藏" },
   { command: "remove", menu: "移除待確認的項目", help: "移除待確認或未摘要的項目" },
-  { command: "read", menu: "閱讀收藏", help: "選重要度挑一則來讀，或救回放生的收藏；每天 08:00 也會推 3 則" },
+  { command: "read", menu: "閱讀收藏", help: "選短讀／中讀／長讀與重要度挑一則來讀，或救回放生的收藏；每天 08:00 也會推 3 則短讀" },
   { command: "weekly", menu: "查看每週彙整", help: "手動查看每週彙整" },
   { command: "help", menu: "使用說明", help: "顯示這份說明" },
 ];
@@ -171,7 +172,7 @@ const commands = [
 
 const msg = {
   hint: (commandLine) => `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${commandLine}`,
-  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，點標籤與重要度後歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖",
+  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，標籤、重要度與時長都幫你預選好，按「✅ 收下」就歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖",
   unknownCommand: "不認識這個指令。",
   moved: "已移到下方（請用最新的那張卡）",
   safe: { 已歸檔: "這筆已經歸檔了", 已取消: "這筆已取消收藏", 閱讀完畢: "這筆已經讀完了", 已放生: "這筆已經放生了" },
@@ -206,15 +207,22 @@ const msg = {
   pasteOrScreenshot: (link) => `請用 /save 貼上原文文字，或傳截圖給我。\n🔗 ${link}`,
 
   // 歸檔
-  archiveFail: (why) => `寫入 Notion 失敗了${why}（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次標籤或重要度按鈕重試。`,
-  archivedInfo: (tag, importance, depth, note) => `標籤：${tag}　重要度：${importance}　消化方式：${depth}${note}`,
+  archiveFail: (why) => `寫入 Notion 失敗了${why}（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次「✅ 收下」重試。`,
+  archivedInfo: (tag, importance, depth, note) => `標籤：${tag}　重要度：${importance}　時長：${depth}${note}`,
   archivedDropped: (names) => `\n（Notion 資料庫沒有「${names}」欄位，已略過、只存在 Bot 內；要同步請在 Notion 手動新增）`,
 
   // 確認卡
   summaryTruncated: "⚠️ 原文被截斷，可能不完整",
   summaryIncomplete: "內容看起來不完整。請優先貼上原文文字（長按複製後用 /save 貼上，或回覆這則訊息），複製不到再傳截圖。",
-  summaryDepth: (label) => `消化方式已預選「${label}」，不對可按下方按鈕切換。`,
-  summaryChoose: "請選擇標籤與重要度（兩個都選好才會歸檔）：",
+  summaryAccept: "標籤、重要度與時長都幫你預選好了，沒問題直接按「✅ 收下」；想改就點選後再收下。",
+  pickFirst: "請先選好標籤與重要度，再按「✅ 收下」",
+  // 時長與重要度一行：⏱ 約 N 分鐘・短讀｜重要度：高（理由）；缺的部分略過
+  metaTime: (min, label) => `⏱ 約 ${min} 分鐘・${label}`,
+  metaLevel: (label) => `${label}`,
+  metaUnclassified: "尚未分類時長",
+  metaImportance: (imp) => `重要度：${imp}`,
+  // 理由用半形括號：全形括號會被當成人設的括號動作（一則訊息最多 1 個、只能在句首或句尾），確認卡開場已經有一個
+  metaImportanceWhy: (imp, why) => `重要度：${imp} (${why})`,
   pendingMenuAsk: "這段內容要放到哪一則？",
   pendingMenuNone: "（目前沒有待補內容的項目，可存成新收藏）",
   untitled: "未命名",
@@ -230,19 +238,21 @@ const msg = {
 
   // 每日推播／深讀時段
   deepInProgressHead: "🚧 上次挑的（進行中）",
-  deepCandidatesHead: (max) => `這次可以挑（重要度高→收藏最早，最多 ${max} 則）`,
+  deepMidHead: (max) => `⏱ 中讀（重要度高→收藏最早，最多 ${max} 則）`,
+  deepLongHead: (max) => `📖 長讀（重要度高→收藏最早，最多 ${max} 則）`,
   deepFoot: (max) => `點標題展開導讀卡；進行中最多 ${max} 則。`,
   deepFullToast: (max) => `進行中已有 ${max} 則，先替舊的決定去向`,
   deepFullHint: "請先替舊的決定去向（✅ 看完了／🫳 放生；⏭ 下次再說會保留進行中）：",
   snoozeKeepsProgress: "這則還留在進行中。",
-  quickGone: "這筆已改成快讀，不在深讀清單了",
-  onlyDeepProgress: "只有深讀可以設為進行中",
+  quickGone: "這筆已改成短讀，不在中讀／長讀清單了",
+  onlyDeepProgress: "只有中讀或長讀可以設為進行中",
   progressSet: "已設為進行中",
   progressAlready: "本來就在進行中",
 
   // /read
   readNoneAll: "目前沒有待閱讀的收藏。",
   readOnlyReleased: "待讀的都清空了，想回頭看放生的就點下面。",
+  readUnclassified: (n) => `另外還有 ${n} 則舊收藏還沒分類成短讀／中讀／長讀，打 /sort all 重判後就會出現。`,
   readNoneDepth: (label) => `目前沒有待閱讀的${label}收藏。`,
   readLevelAsk: (label, total) => `${label}：要讀哪一級的收藏？（${total} 則）`,
   readLevelNone: (label, level) => `${label}重要度「${level}」目前沒有待閱讀的收藏。`,
@@ -273,14 +283,15 @@ const msg = {
   editFail: (why) => `儲存時 Notion 沒有回應成功${why}，這筆維持原本的設定，沒有遺失；你選的內容還留在編輯面板上，請稍後再按一次「💾 儲存」。`,
 
   // /sort（owner）
-  sortNone: (all, note) => `沒有需要${all ? "重判" : "補標"}的項目${all ? "（已歸檔的收藏都已用新準則判過）" : "（已歸檔的收藏都已有消化方式）"}。${note}`,
-  sortSkipNote: (n) => `（另有 ${n} 則你手動改過，已跳過）`,
-  sortStart: (all, n, total) => `開始${all ? "重判" : "判斷"} ${n} 則已歸檔收藏的消化方式（共 ${total} 則待處理），請稍候…`,
-  sortDone: (all, quick, deep, diff) => `消化方式${all ? "重判" : "補標"}完成：⚡ 快讀 ${quick} 則、📖 深讀 ${deep} 則${diff ? `（其中 ${diff} 則和原本不同）` : ""}`,
+  sortNone: (all, note) => `沒有需要${all ? "重判" : "補標"}的項目${all ? "（已歸檔的收藏都已用新準則判過）" : "（已歸檔的收藏都已有時長）"}。${note}`,
+  sortManualNote: (n) => `（其中 ${n} 則你手動改過，重要度沒動，只補上時長）`,
+  sortStart: (all, n, total) => `開始${all ? "重判" : "判斷"} ${n} 則已歸檔收藏的時長與重要度（共 ${total} 則待處理），請稍候…`,
+  sortDone: (all, short, mid, long, impChanged) => `時長與重要度${all ? "重判" : "補標"}完成：⚡ 短讀 ${short} 則、⏱ 中讀 ${mid} 則、📖 長讀 ${long} 則；重要度有變動 ${impChanged} 則`,
   sortFailed: (n) => `判斷失敗 ${n} 則，維持原狀，沒有遺失。`,
+  sortNotionFail: (n) => `有 ${n} 則沒能同步到 Notion（Bot 內已更新，Notion 維持舊的）。`,
   sortLeft: (left, cmd) => (left > 0 ? `還剩 ${left} 則，需要再打一次 ${cmd}。` : "全部處理完了，不用再打。"),
   sortFix: "判斷不準的話，用 /read 展開那則，按「✏️ 編輯」修正。",
-  sortWas: (d) => `［原${d}］`,
+  sortImp: (from, to) => `［重要度 ${from}→${to}］`,
 
   // 每週彙整
   digestTitle: "📬 每週收藏彙整",
@@ -288,8 +299,8 @@ const msg = {
   digestUnread: (n, delta) => `待閱讀 ${n} 則（比上週 ${delta}）`,
   digestRateNone: (label, follow) => `${label}：—（本週沒有新增；看完＋放生 ${follow} 則）`,
   digestRate: (label, rate, follow, added) => `${label}：${rate}%（看完＋放生 ${follow}／新增 ${added}）`,
-  digestQuickLabel: "⚡ 快讀本週有下文率",
-  digestDeep: (unread, sessions, followed) => `📖 深讀：待讀 ${unread} 則；本週有挑的時段 ${sessions} 個，其中挑中的都有下文 ${followed} 個`,
+  digestQuickLabel: "⚡ 短讀本週有下文率",
+  digestDeep: (mid, long, sessions, followed) => `📖 深讀時段：中讀待讀 ${mid} 則、長讀待讀 ${long} 則；本週有挑的時段 ${sessions} 個，其中挑中的都有下文 ${followed} 個`,
   digestInProgressNone: "進行中：無",
   digestInProgressHead: "進行中：",
   digestNoNew: "本週沒有新歸檔的項目。",

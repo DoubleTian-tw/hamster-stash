@@ -1,4 +1,4 @@
-import { applyNotionStates, NOTION_STATUS, STATUS } from "./db.js";
+import { applyNotionStates, NOTION_STATUS, STATUS, DEPTHS } from "./db.js";
 
 const LIMIT = 2000;
 // NOTION_API_BASE 僅供本機 wrangler dev 指向假伺服器走流程；正式環境不設定
@@ -47,13 +47,20 @@ export function buildChildren(item) {
 /** Notion 資料庫的「消化方式」select 欄位名稱；資料庫沒有這個欄位時一律略過，不改 Notion 結構 */
 export const NOTION_DEPTH_PROP = "消化方式";
 
-/** 資料庫已有「消化方式」select 欄位才回 true；查不到或失敗一律視為沒有（不擋主流程） */
+/** select 欄位目前有哪些選項名稱 */
+const optionNames = (prop) => (prop?.select?.options ?? []).map((o) => o?.name);
+
+/** 「消化方式」缺少的三級選項（短讀／中讀／長讀）；owner 要先在 Notion 把選項改成這三個，Bot 才會同步（Notion 寫入不存在的選項會自動新增，所以先確認） */
+export const missingDepthOptions = (prop) => { const have = optionNames(prop); return DEPTHS.filter((d) => !have.includes(d)); };
+
+/** 資料庫已有「消化方式」select 欄位、且已有 短讀／中讀／長讀 三個選項才回 true；查不到或失敗一律視為沒有（不擋主流程） */
 export async function notionDepthSupported(env) {
   try {
     const res = await notionFetch(env, `${api(env)}/v1/data_sources/${env.NOTION_DATA_SOURCE_ID}`, "GET");
     if (!res.ok) return false;
     const j = await res.json();
-    return j?.properties?.[NOTION_DEPTH_PROP]?.type === "select";
+    const prop = j?.properties?.[NOTION_DEPTH_PROP];
+    return prop?.type === "select" && missingDepthOptions(prop).length === 0;
   } catch {
     return false;
   }
@@ -188,8 +195,11 @@ export async function notionCheck(env) {
     const ds = await probe(env, `/v1/data_sources/${id}`);
     if (ds.ok) {
       const props = Object.entries(ds.json?.properties ?? {}).map(([n, v]) => `${n}（${v?.type ?? "?"}）`);
-      const has = ds.json?.properties?.[NOTION_DEPTH_PROP]?.type === "select";
+      const prop = ds.json?.properties?.[NOTION_DEPTH_PROP];
+      const has = prop?.type === "select";
+      const miss = has ? missingDepthOptions(prop) : [];
       lines.push(`b) data source：可存取（HTTP ${ds.status}）`, `   欄位：${props.join("、") || "（沒有）"}`, `   「消化方式」select 欄位：${has ? "有" : "沒有（只存 Bot，Notion 不同步）"}`);
+      if (has) lines.push(`   「消化方式」選項：${miss.length ? `缺 ${miss.join("、")}（請在 Notion 把選項改成 短讀／中讀／長讀，Bot 才會同步）` : "短讀／中讀／長讀齊全"}`);
     } else lines.push(`b) data source：不可用 → ${failLine(ds)}`);
   }
   const head = id ? `${id.slice(0, 8)}…${id.slice(-4)}` : "（空）";

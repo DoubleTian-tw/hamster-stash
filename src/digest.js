@@ -25,16 +25,16 @@ export function followUpStats(newCount, ev, label = "本週有下文率") {
 
 export async function buildDigest(db, now = new Date()) {
   const since = new Date(now.getTime() - 7 * 86400000).toISOString();
-  const [pending, done, unread, ev, evByDepth, deepUnread, sessions, inProgress] = await Promise.all([
+  const [pending, done, unread, ev, evByDepth, [midUnread, longUnread], sessions, inProgress] = await Promise.all([
     countByStatus(db, STATUS.PENDING), archivedSince(db, since), countByStatus(db, STATUS.DONE), countEventsSince(db, since),
-    countEventsByDepthSince(db, since), countUnreadByDepth(db, DEPTH.DEEP), deepSessionStats(db, since, taipeiDate), listInProgress(db),
+    countEventsByDepthSince(db, since), Promise.all([countUnreadByDepth(db, DEPTH.MID), countUnreadByDepth(db, DEPTH.LONG)]), deepSessionStats(db, since, taipeiDate), listInProgress(db),
   ]);
   const { delta } = followUpStats(done.length, ev);
-  const quickNew = done.filter((it) => depthOf(it) === DEPTH.QUICK).length;
-  const { rateLine } = followUpStats(quickNew, evByDepth[DEPTH.QUICK] || {}, M.digestQuickLabel);
+  const quickNew = done.filter((it) => depthOf(it) === DEPTH.SHORT).length;
+  const { rateLine } = followUpStats(quickNew, evByDepth[DEPTH.SHORT] || {}, M.digestQuickLabel);
   const unreadLine = M.digestUnread(unread, signed(delta));
   const deepLines = [
-    M.digestDeep(deepUnread, sessions.sessions, sessions.followed),
+    M.digestDeep(midUnread, longUnread, sessions.sessions, sessions.followed),
     inProgress.length ? `${M.digestInProgressHead}\n${inProgress.map((it) => `• ${safeTitle(it)}`).join("\n")}` : M.digestInProgressNone,
   ];
   const read = ev[EVENT.DONE] || 0, drop = ev[EVENT.RELEASED] || 0;

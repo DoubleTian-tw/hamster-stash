@@ -52,6 +52,7 @@ const allText = (d) => d.sent.map((s) => s.text).join("\n---\n");
 function seed(db, o = {}) {
   db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,original_url,title,one_liner,key_points,list_items,cautions,selected_tag,importance,platform,status,notion_page_id,created_at) VALUES (42,1,'k1','https://x.y/1','https://x.y/1',?,?,?,?,?,'AI 新聞','高','IG','已歸檔','aaaa-bbbb','2026-01-01T00:00:00Z')")
     .run(BAD.title, BAD.one_liner, JSON.stringify(BAD.key_points), JSON.stringify(BAD.list_items), JSON.stringify(BAD.cautions));
+  db.raw.prepare("UPDATE items SET depth='短讀', depth_rubric=3").run();
   return db.raw.prepare("SELECT id FROM items").get().id;
 }
 

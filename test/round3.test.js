@@ -14,7 +14,7 @@ const URL1 = "https://www.threads.com/share/abc?igsh=XYZ&utm_source=q";
 async function archived(db, d) {
   await send(db, d, msg(URL1));
   const mid = rows(db)[0].bot_message_id;
-  await send(db, d, cb("t:1:0", mid)); await send(db, d, cb("p:1:高", mid));
+  await send(db, d, cb("ok:1", mid));
 }
 
 describe("不收藏", () => {

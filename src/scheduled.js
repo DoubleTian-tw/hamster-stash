@@ -6,7 +6,7 @@ import { pushDaily, pushDeepSession, safeSync } from "./reading.js";
 export const DAILY_CRON = "0 0 * * *"; // UTC 00:00 = 台灣 08:00
 export const DEEP_CRONS = ["30 12 * * TUE,THU", "0 2 * * SAT"]; // 台灣週二、週四 20:30 與週六 10:00
 
-/** 依 cron 分流：每日推 3 則快讀；深讀時段；其餘（週日）維持清理＋彙整 */
+/** 依 cron 分流：每日推 3 則短讀；深讀時段；其餘（週日）維持清理＋彙整 */
 export async function runScheduled(event, env, deps) {
   if (event?.cron === DAILY_CRON) return pushDaily(env, deps);
   if (DEEP_CRONS.includes(event?.cron)) return pushDeepSession(env, deps);

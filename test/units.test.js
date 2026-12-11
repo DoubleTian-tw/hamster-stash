@@ -86,7 +86,7 @@ describe("telegram helpers", () => {
 });
 
 describe("digest", () => {
-  const add = (db, o) => db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,title,selected_tag,importance,status,created_at) VALUES (1,?,'k'||?,?,?,?,?,?,?)").run(o.m, o.m, o.url ?? null, o.title, o.tag ?? "其他", o.imp ?? null, o.status, o.at ?? new Date().toISOString());
+  const add = (db, o) => db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,title,selected_tag,importance,status,created_at,depth,depth_rubric) VALUES (1,?,'k'||?,?,?,?,?,?,?,'短讀',3)").run(o.m, o.m, o.url ?? null, o.title, o.tag ?? "其他", o.imp ?? null, o.status, o.at ?? new Date().toISOString());
   it("無項目", async () => {
     const t = await buildDigest(makeDb());
     expect(t).toMatch(/^（[^）]{2,6}）/);

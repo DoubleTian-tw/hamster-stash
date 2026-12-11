@@ -1,7 +1,11 @@
 import { COPY } from "./copy.js";
+import { CONTENT_TYPES, DEFAULT_CONTENT_TYPE } from "./estimate.js";
+import { careListText } from "./profile.js";
+import { DEPTHS } from "./db.js";
 export const MODEL = "gemini-3.5-flash-lite";
 export const TAGS = ["AI 新聞", "技術文章", "工具與開源", "課程學習", "其他"];
-export const DEPTHS = ["快讀", "深讀"];
+export const LEVELS = ["高", "中", "低"];
+export { CONTENT_TYPES };
 
 const strArr = (d) => ({ type: "array", items: { type: "string" }, description: d });
 export const SCHEMA = {
@@ -13,13 +17,36 @@ export const SCHEMA = {
     list_items: { ...strArr("原文清單或步驟，依序列出，每項 40 字內，最多 12 項，沒有則空陣列"), maxItems: 12 },
     cautions: strArr("原文提到的限制、費用、時效、風險、前提；沒有則空陣列"),
     tags: { type: "array", items: { type: "string", enum: TAGS }, minItems: 2, maxItems: 2 },
-    depth: { type: "string", enum: DEPTHS, description: "快讀＝看摘要就夠；深讀＝要找時間看原文或動手做" },
+    content_type: { type: "string", enum: CONTENT_TYPES, description: "內容類型；程式依類型與字數換算閱讀分鐘" },
+    hands_on_minutes: { type: "integer", description: "只有「工具教學」才填：照步驟安裝設定大約要花幾分鐘（不含閱讀）；其他類型填 0" },
+    level_override: { type: "string", enum: DEPTHS, description: "只在原文抓不完整時才填：依內容判斷全文實際的時長等級；原文完整就不要填" },
+    importance: { type: "string", enum: LEVELS, description: "對 owner 的重要度" },
+    importance_reason: { type: "string", description: "一句話理由（20 字內），說明依據" },
     is_truncated: { type: "boolean" },
     needsScreenshot: { type: "boolean" },
     reason: { type: "string" },
   },
-  required: ["title", "one_liner", "key_points", "list_items", "cautions", "tags", "depth", "is_truncated", "needsScreenshot", "reason"],
+  required: ["title", "one_liner", "key_points", "list_items", "cautions", "tags", "content_type", "hands_on_minutes", "importance", "importance_reason", "is_truncated", "needsScreenshot", "reason"],
 };
+
+/**
+ * 內容類型與重要度的判斷準則：主摘要（SYS）與補標（DEPTH_SYS）共用同一份，兩處不會不一致。
+ * 時長（短讀／中讀／長讀）不由 LLM 直接給，而是程式依「內容類型＋原文字數」換算（src/estimate.js）；
+ * LLM 只在原文抓不完整時用 level_override 指定等級。
+ */
+export const RUBRIC = `- content_type：內容類型，六選一：
+  • 新聞資訊：新聞、發布消息、產業動態、單則資訊。
+  • 資源清單：課程目錄、書單、Awesome 系列、工具合集、學習網站介紹——知道有這個資源就算消化，真的去上課或讀書是收藏以外的事。
+  • 工具教學：照著步驟安裝、設定、操作的教學（設定教學、安裝步驟、工作流程）。
+  • 工具介紹：只介紹工具的用途或用法，看完摘要再跟 AI 討論就能了解、不需要照步驟動手（例如 Antigravity 的用法）。
+  • 概念課程：課堂筆記、概念講解、課程內容，需要咀嚼理解。
+  • 觀點心得：個人觀點、經驗分享、心得評論。
+- hands_on_minutes：只有「工具教學」才填，估計照步驟動手大約幾分鐘（不含閱讀）；工具介紹與其他類型一律填 0，不算動手時間。
+- level_override：只在原文抓不完整時才填（原文被截斷，或只抓到網頁簡介、貼文開頭，而全文明顯更長，例如文章、課程、影片、長文的連結頁）：依內容判斷全文閱讀約需短讀（5 分鐘內）、中讀（5–15 分鐘）、長讀（15 分鐘以上）哪一級。原文完整就不要填，時長由程式依類型與字數計算。
+- importance：這則對我的重要度（高、中、低）。先用通用規則判斷——時效性（過期就沒價值的降級）、可行動（看完就能動手或用在求職、專案的升級）、長期價值（長期參考的升級）、資訊密度（灌水、重複的降級）；再對照我的在乎清單：
+${careListText()}
+  內容符合清單主題就依該級為基準，再用通用規則微調；沒有對應清單主題就只用通用規則，拿不準給「中」。
+- importance_reason：一句話（20 字內）說明重要度的依據，例如「對應求職面試準備」；不得有連續重複的詞。`;
 
 export const SYS = `你是個人收藏的整理助手。只根據我提供的貼文內容整理，不得補充原文沒有的資訊，也不要推測。輸出繁體中文（台灣用語）；英文內容翻成繁中，但產品名、指令、程式碼、網址保留原文。
 
@@ -31,11 +58,7 @@ export const SYS = `你是個人收藏的整理助手。只根據我提供的貼
 - list_items：原文若有清單或步驟，依原順序完整列出，每項 40 字內，最多 12 項；沒有就回傳空陣列。
 - cautions：原文提到的限制、費用、時效、風險、前提；沒有就回傳空陣列。
 - tags：從 AI 新聞、技術文章、工具與開源、課程學習、其他選兩個不同的候選，可能性高者在前。
-- depth：消化方式，只問一個問題：「看完摘要後，還要再花 5 分鐘以上看原文或動手做，才算吸收到嗎？」是 → 深讀，否 → 快讀。
-  • 資源清單（課程目錄、書單、Awesome 系列、工具合集、學習網站介紹）→ 快讀：知道有這個資源就算消化，真的去上課或讀書是收藏以外的事。
-  • 照著做的內容（設定教學、安裝步驟、工作流程）且摘要有具體操作步驟 → 深讀；只介紹某工具可以怎麼用、沒有步驟 → 快讀。
-  • 課堂筆記、概念講解：重點在全文、摘要只抓到幾點 → 深讀。
-  • 拿不準 → 快讀。
+${RUBRIC}
 - is_truncated：原文結尾是「...」或「…」、明顯被截斷時為 true。
 - needsScreenshot：內容被截斷、或重點在圖片／留言而文字沒涵蓋時為 true；已附截圖或補充內容且已補齊則為 false。
 - reason：一句話說明缺什麼或為何不需要補。
@@ -100,6 +123,19 @@ async function callOnce(env, text, image, mode = SUMMARY) {
 
 const arr = (a, max) => (Array.isArray(a) ? a.map((x) => String(x).trim()).filter(Boolean).slice(0, max) : []);
 
+/** 內容類型、動手分鐘、原文不完整時的等級、重要度與理由（摘要與補標共用的解析）。不合法的值退回預設，不拋錯 */
+function judgement(out) {
+  const hands = Math.round(Number(out?.hands_on_minutes));
+  const content_type = CONTENT_TYPES.includes(out?.content_type) ? out.content_type : DEFAULT_CONTENT_TYPE;
+  return {
+    content_type,
+    hands_on_minutes: content_type === "工具教學" && hands > 0 ? Math.min(hands, 600) : 0,
+    level_override: DEPTHS.includes(out?.level_override) ? out.level_override : null,
+    importance: LEVELS.includes(out?.importance) ? out.importance : "中",
+    importance_reason: dedupeRepeat(String(out?.importance_reason || "").trim()).slice(0, 40),
+  };
+}
+
 export function normalize(out) {
   const tags = [...new Set((out.tags || []).filter((t) => TAGS.includes(t)))];
   for (const t of TAGS) if (tags.length < 2 && !tags.includes(t)) tags.push(t);
@@ -111,7 +147,7 @@ export function normalize(out) {
     list_items: arr(out.list_items, 12),
     cautions: arr(out.cautions, 10),
     tags: tags.slice(0, 2),
-    depth: DEPTHS.includes(out.depth) ? out.depth : "快讀",
+    ...judgement(out),
     is_truncated: !!out.is_truncated,
     needsScreenshot: !!out.needsScreenshot,
     reason: String(out.reason || ""),
@@ -132,17 +168,21 @@ async function withRetry(env, text, image, mode, sleep) {
 /** 最多重試 1 次（503／429／逾時）。402 與解析錯誤不重試。 */
 export const summarize = (env, text, image, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) => withRetry(env, text, image, SUMMARY, sleep);
 
-// ---- 既有項目補標消化方式（/sort）：單次精簡呼叫，只回 depth ----
-const DEPTH_SCHEMA = { type: "object", properties: { depth: { type: "string", enum: DEPTHS } }, required: ["depth"] };
-const DEPTH_SYS = `你是個人收藏的整理助手。根據我提供的整理結果，只判斷「消化方式」。只問一個問題：「看完摘要後，還要再花 5 分鐘以上看原文或動手做，才算吸收到嗎？」是 → 深讀，否 → 快讀。
-- 資源清單（課程目錄、書單、Awesome 系列、工具合集、學習網站介紹）→ 快讀：知道有這個資源就算消化，真的去上課或讀書是收藏以外的事。
-- 照著做的內容（設定教學、安裝步驟、工作流程）且摘要有具體操作步驟 → 深讀；只介紹某工具可以怎麼用、沒有步驟 → 快讀。
-- 課堂筆記、概念講解：重點在全文、摘要只抓到幾點 → 深讀。
-- 拿不準 → 快讀。
-只輸出 depth。`;
+// ---- 既有項目重判（/sort）：單次精簡呼叫，只回內容類型、動手分鐘、等級覆寫與重要度；準則與主摘要共用 RUBRIC ----
+const DEPTH_SCHEMA = {
+  type: "object",
+  properties: Object.fromEntries(["content_type", "hands_on_minutes", "level_override", "importance", "importance_reason"].map((k) => [k, SCHEMA.properties[k]])),
+  required: ["content_type", "hands_on_minutes", "importance", "importance_reason"],
+};
+const DEPTH_SYS = `你是個人收藏的整理助手。根據我提供的整理結果，只判斷下列欄位，不要改寫摘要。輸出繁體中文（台灣用語）。
+${RUBRIC}
+只輸出這些欄位。`;
 const DEPTH_MODE = {
   schema: DEPTH_SCHEMA, sys: DEPTH_SYS, prefix: "收藏內容：\n",
-  parse: (o) => { if (!DEPTHS.includes(o?.depth)) throw new GeminiError("parse"); return { depth: o.depth }; },
+  parse: (o) => {
+    if (!CONTENT_TYPES.includes(o?.content_type) || !LEVELS.includes(o?.importance)) throw new GeminiError("parse");
+    return judgement(o);
+  },
 };
 
 const jarr = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; } };
@@ -150,7 +190,7 @@ const jarr = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) ? a
 /** 組給補標用的精簡內容：標籤、標題、一句話、重點、清單項數與原文長度＋原文前 1500 字 */
 export function composeDepthInput(item) {
   const li = jarr(item.list_items), kp = jarr(item.key_points);
-  const lines = [`標籤：${item.selected_tag || "—"}`, `標題：${item.title || ""}`, `一句話：${item.one_liner || item.summary || ""}`];
+  const lines = [`平台：${item.platform || "其他"}`, `標籤：${item.selected_tag || "—"}`, `標題：${item.title || ""}`, `一句話：${item.one_liner || item.summary || ""}`];
   if (kp.length) lines.push("重點：" + kp.join("；"));
   lines.push(`清單／步驟項數：${li.length}`);
   if (li.length) lines.push("清單／步驟：" + li.join("；"));
@@ -159,6 +199,6 @@ export function composeDepthInput(item) {
   return lines.join("\n");
 }
 
-/** 判斷一則已歸檔項目的消化方式；與摘要共用逾時（30 秒）與重試規則。回傳 { depth } */
+/** 重判一則已歸檔項目的內容類型與重要度；與摘要共用逾時（30 秒）與重試規則。回傳 { content_type, hands_on_minutes, level_override, importance, importance_reason }，時長由呼叫端用 estimateItem 換算 */
 export const classifyDepth = (env, item, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) =>
   withRetry(env, composeDepthInput(item), null, DEPTH_MODE, sleep);

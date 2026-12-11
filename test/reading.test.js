@@ -15,7 +15,7 @@ function add(db, o = {}) {
   db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,original_url,title,one_liner,key_points,list_items,cautions,selected_tag,importance,platform,status,notion_page_id,created_at,last_pushed_at) VALUES (42,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     .run(n, "k" + n, o.url ?? `https://x.y/${n}`, o.url ?? `https://x.y/${n}`, o.title ?? `標題${n}`, "一句話", JSON.stringify(o.kp ?? ["p1", "p2", "p3", "p4"]), JSON.stringify(o.li ?? []), JSON.stringify(o.ca ?? []), "AI 新聞", o.imp ?? "中", "IG", o.status ?? "已歸檔", o.page ?? `aaaa${n}-bbbb`, o.at ?? `2026-01-0${(n % 9) + 1}T00:00:00Z`, o.pushed ?? null);
   const id = db.raw.prepare("SELECT id FROM items WHERE src_key=?").get("k" + n).id;
-  if (o.depth !== undefined || o.prog) db.raw.prepare("UPDATE items SET depth=?, in_progress_at=? WHERE id=?").run(o.depth ?? null, o.prog ?? null, id);
+  db.raw.prepare("UPDATE items SET depth=?, depth_rubric=?, in_progress_at=? WHERE id=?").run(o.depth === undefined ? "短讀" : o.depth, o.rubric ?? 3, o.prog ?? null, id);
   return id;
 }
 const events = (db) => db.raw.prepare("SELECT * FROM events ORDER BY id").all();
@@ -98,9 +98,9 @@ describe("排序與推播", () => {
 });
 
 describe("導讀卡", () => {
-  it("包含標題、標籤｜重要度｜平台、重點、清單、注意、截斷警示、連結", () => {
-    const t = formatReading({ title: "T", selected_tag: "AI 新聞", importance: "高", platform: "IG", one_liner: "一句", key_points: '["a","b","c","d"]', list_items: '["s1","s2"]', cautions: '["c1"]', is_truncated: 1, original_url: "https://u.v/x" });
-    for (const k of ["T", "AI 新聞｜高｜IG", "一句", "• d", "1. s1", "2. s2", "注意事項", "• c1", "原文被截斷", "https://u.v/x"]) expect(t).toContain(k);
+  it("包含標題、標籤｜平台、時長與重要度理由、重點、清單、注意、截斷警示、連結", () => {
+    const t = formatReading({ title: "T", selected_tag: "AI 新聞", importance: "高", importance_reason: "對應求職面試準備", depth: "中讀", est_minutes: 9, platform: "IG", one_liner: "一句", key_points: '["a","b","c","d"]', list_items: '["s1","s2"]', cautions: '["c1"]', is_truncated: 1, original_url: "https://u.v/x" });
+    for (const k of ["T", "AI 新聞｜IG", "⏱ 約 9 分鐘・⏱中讀｜重要度：高 (對應求職面試準備)", "一句", "• d", "1. s1", "2. s2", "注意事項", "• c1", "原文被截斷", "https://u.v/x"]) expect(t).toContain(k);
     const t2 = formatReading({ title: "T", key_points: "[]", list_items: "[]", cautions: "[]" });
     expect(t2).not.toContain("清單／步驟"); expect(t2).not.toContain("注意事項");
   });
@@ -307,11 +307,11 @@ describe("/read", () => {
     const ids = []; for (let i = 0; i < 7; i++) ids.push(add(db, { imp: "高", title: `H${i}`, at: `2026-01-0${7 - i}T00:00:00Z` }));
     add(db, { imp: "低" }); add(db, { imp: "中", status: "閱讀完畢" });
     await handleUpdate(msg("/read"), ENV(db), d);
-    expect(d.sent[0].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["⚡ 快讀 (8)", "📖 深讀 (0)"]);
+    expect(d.sent[0].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["⚡ 短讀 (8)", "⏱ 中讀 (0)", "📖 長讀 (0)"]);
     expect(d.sent[0].extra.reply_markup.inline_keyboard[1].map((b) => b.text)).toEqual(["🫳 已放生 (0)"]);
-    await handleUpdate(cb("rt:q"), ENV(db), d);
+    await handleUpdate(cb("rt:s"), ENV(db), d);
     expect(d.sent[1].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["高 (7)", "中 (0)", "低 (1)"]);
-    await handleUpdate(cb("rl:q:高"), ENV(db), d);
+    await handleUpdate(cb("rl:s:高"), ENV(db), d);
     const list = d.sent[2];
     expect(list.extra.reply_markup.inline_keyboard).toHaveLength(6); // 5 則＋下一頁
     expect(list.text).toContain("第 1／2 頁，共 7 則");
@@ -471,7 +471,7 @@ describe("Notion 狀態同步", () => {
     d.sync = vi.fn(async () => { throw Object.assign(new Error("x"), { status: 500 }); });
     await handleUpdate(msg("/read"), ENV(db), d);
     expect(d.sync).toHaveBeenCalled();
-    expect(d.sent[0].extra.reply_markup.inline_keyboard[0][0].text).toBe("⚡ 快讀 (1)");
+    expect(d.sent[0].extra.reply_markup.inline_keyboard[0][0].text).toBe("⚡ 短讀 (1)");
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
     expect(d.sent).toHaveLength(2);
     expect(row(db, id).status).toBe("已歸檔");

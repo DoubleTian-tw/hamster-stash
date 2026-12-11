@@ -26,8 +26,12 @@ describe("連結收藏", () => {
     expect(t).not.toContain("p4");
     expect(t.length).toBeLessThanOrEqual(4096);
     const kb = d.sent[0].extra.reply_markup.inline_keyboard;
-    expect(kb[0].map((b) => b.text)).toEqual(["AI 新聞", "其他"]);
-    expect(kb[2].map((b) => b.text)).toEqual(["重要度 高", "重要度 中", "重要度 低"]);
+    expect(kb[0].map((b) => b.text)).toEqual(["✅ AI 新聞", "其他"]); // 標籤預選 LLM 的第一個候選
+    expect(kb[2].map((b) => b.text)).toEqual(["重要度 高", "✅ 重要度 中", "重要度 低"]);
+    expect(kb[3].map((b) => b.text)).toEqual(["✅ ⚡短讀", "⏱中讀", "📖長讀"]);
+    expect(kb[4].map((b) => b.text)).toEqual(["✅ 收下"]);
+    expect(kb[5].map((b) => b.text)).toEqual(["🗑 不收藏"]);
+    expect(t).toContain("⏱ 約 1 分鐘・⚡短讀｜重要度：中 (理由)");
   });
 
   it("連結旁的文字作為參考內容給 Gemini；社群貼文略過 og:title", async () => {
@@ -201,17 +205,62 @@ describe("/save 與補內容", () => {
 });
 
 describe("確認與歸檔", () => {
-  it("標籤與重要度都選定才寫 Notion，已歸檔後不重複", async () => {
+  it("標籤、重要度、時長都預選；點選只暫存不歸檔；按「✅ 收下」才寫 Notion，已歸檔後不重複", async () => {
     const db = makeDb(), archive = vi.fn(async () => "pg"), d = makeDeps({ archive });
     await send(db, d, msg("https://example.com/a"));
     const mid = rows(db)[0].bot_message_id;
-    await send(db, d, cb("t:1:0", mid));
-    expect(archive).not.toHaveBeenCalled();
+    expect(rows(db)[0]).toMatchObject({ selected_tag: "AI 新聞", importance: "中", importance_reason: "理由", content_type: "新聞資訊", depth: "短讀", depth_rubric: 3 });
+    await send(db, d, cb("t:1:4", mid));
     await send(db, d, cb("p:1:高", mid));
+    expect(archive).not.toHaveBeenCalled();
+    expect(rows(db)[0]).toMatchObject({ status: "待確認", selected_tag: "其他", importance: "高", importance_reason: null });
+    await send(db, d, cb("ok:1", mid));
     expect(archive).toHaveBeenCalledTimes(1);
-    expect(rows(db)[0]).toMatchObject({ status: "已歸檔", notion_page_id: "pg", selected_tag: "AI 新聞", importance: "高" });
+    expect(rows(db)[0]).toMatchObject({ status: "已歸檔", notion_page_id: "pg", selected_tag: "其他", importance: "高" });
+    await send(db, d, cb("ok:1", mid));
     await send(db, d, cb("p:1:低", mid));
     expect(archive).toHaveBeenCalledTimes(1);
+  });
+  it("直接按「收下」：用預選值歸檔，不需要先點任何選項", async () => {
+    const db = makeDb(), archive = vi.fn(async () => "pg"), d = makeDeps({ archive });
+    await send(db, d, msg("https://example.com/a"));
+    await send(db, d, cb("ok:1", rows(db)[0].bot_message_id));
+    expect(archive).toHaveBeenCalledTimes(1);
+    expect(rows(db)[0]).toMatchObject({ status: "已歸檔", selected_tag: "AI 新聞", importance: "中", depth: "短讀" });
+    expect(d.sent.at(-1).text).toContain("重要度：中");
+    expect(d.sent.at(-1).text).toContain("約 1 分鐘");
+  });
+  it("連點兩下「收下」只歸檔一次", async () => {
+    const db = makeDb(); let n = 0;
+    const archive = vi.fn(async () => { await new Promise((r) => setTimeout(r, 5)); return `pg${++n}`; }), d = makeDeps({ archive });
+    await send(db, d, msg("https://example.com/a"));
+    const mid = rows(db)[0].bot_message_id;
+    await Promise.all([send(db, d, cb("ok:1", mid)), send(db, d, cb("ok:1", mid))]);
+    expect(archive).toHaveBeenCalledTimes(1);
+  });
+  it("確認卡：改重要度會重畫內文那一行（拿掉 LLM 的理由）、記 edited；改時長記 depth_changed、分鐘改為該級中位數", async () => {
+    const db = makeDb(), d = makeDeps();
+    await send(db, d, msg("https://example.com/a"));
+    const mid = rows(db)[0].bot_message_id;
+    const edits = []; d.tg.editText = async (c, m, t, kb) => edits.push({ t, kb });
+    const text = d.sent[0].text;
+    const card = (t) => ({ callback_query: { id: "c", from: { id: 42 }, data: t, message: { message_id: mid, chat: { id: 42 }, text } } });
+    await send(db, d, card("p:1:高"));
+    expect(edits.at(-1).t).toContain("重要度：高");
+    expect(edits.at(-1).t).not.toContain("理由");
+    expect(edits.at(-1).t.split("\n")[0]).toBe(text.split("\n")[0]); // 人設開場等其他內容不動
+    expect(edits.at(-1).kb.inline_keyboard.flat().find((b) => b.callback_data === "p:1:高").text).toBe("✅ 重要度 高");
+    await send(db, d, card("dp:1:l"));
+    expect(rows(db)[0]).toMatchObject({ depth: "長讀", est_minutes: 30 });
+    expect(edits.at(-1).t).toContain("約 30 分鐘・📖長讀");
+    expect(db.raw.prepare("SELECT type FROM events WHERE type IN ('edited','depth_changed') ORDER BY id").all().map((e) => e.type)).toEqual(["edited", "depth_changed"]);
+  });
+  it("收下前標籤或重要度是空的（上線前的舊待確認）：提示先選好，不歸檔", async () => {
+    const db = makeDb(), archive = vi.fn(), d = makeDeps({ archive }); d.answers = []; d.tg.answerCallback = async (_i, t) => d.answers.push(t);
+    db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,summary,candidate_tags,status,bot_message_id,created_at) VALUES (42,5,'42:5:0','舊摘要','[\"其他\",\"AI 新聞\"]','待確認',500,'2026-01-01T00:00:00Z')").run();
+    await send(db, d, cb("ok:1", 500));
+    expect(d.answers.at(-1)).toContain("收下");
+    expect(archive).not.toHaveBeenCalled();
   });
   it("可展開其他標籤", async () => {
     const db = makeDb(), edit = vi.fn(async () => ({})), d = makeDeps(); d.tg.editReplyMarkup = edit;
@@ -223,15 +272,18 @@ describe("確認與歸檔", () => {
     const db = makeDb(), archive = vi.fn(async () => { throw new Error("x"); }), d = makeDeps({ archive });
     await send(db, d, msg("https://example.com/a"));
     const mid = rows(db)[0].bot_message_id;
-    await send(db, d, cb("t:1:0", mid)); await send(db, d, cb("p:1:中", mid));
+    await send(db, d, cb("ok:1", mid));
     expect(rows(db)[0].status).toBe("待確認");
     expect(d.sent.at(-1).text).toContain("寫入 Notion 失敗");
+    expect(rows(db)[0].bot_message_id).toBe(mid); // 卡片還給使用者，可以再按一次「收下」
+    d.archive = async () => "pg"; await send(db, d, cb("ok:1", mid));
+    expect(rows(db)[0].status).toBe("已歸檔");
   });
   it("舊資料（無新欄位）仍可歸檔流程不出錯", async () => {
     const db = makeDb(), d = makeDeps();
     db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,summary,candidate_tags,status,bot_message_id,created_at) VALUES (42,5,'42:5:0','舊摘要','[\"其他\",\"AI 新聞\"]','待確認',500,'2026-01-01T00:00:00Z')").run();
-    await send(db, d, cb("t:1:4", 500)); await send(db, d, cb("p:1:低", 500));
-    expect(rows(db)[0].status).toBe("已歸檔");
+    await send(db, d, cb("t:1:4", 500)); await send(db, d, cb("p:1:低", 500)); await send(db, d, cb("ok:1", 500));
+    expect(rows(db)[0]).toMatchObject({ status: "已歸檔", depth: "短讀" }); // 沒有時長的舊項目：收下時依原文字數補上
   });
 });
 
@@ -241,7 +293,7 @@ describe("事件紀錄（收藏流程）", () => {
     const db = makeDb(), d = makeDeps();
     await send(db, d, msg("https://example.com/a"));
     const mid = rows(db)[0].bot_message_id;
-    await send(db, d, cb("t:1:0", mid)); await send(db, d, cb("p:1:高", mid));
+    await send(db, d, cb("ok:1", mid));
     expect(evs(db)).toEqual([
       { item_id: 1, type: "saved", source: "manual", user_id: 42 },
       { item_id: 1, type: "summarize_call", source: "manual", user_id: 42 },

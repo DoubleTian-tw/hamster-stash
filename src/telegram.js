@@ -1,5 +1,5 @@
 import { MENU_COMMANDS } from "./commands.js";
-import { DEPTH, depthOf, depthLabel } from "./db.js";
+import { DEPTHS, depthOf, depthLabel } from "./db.js";
 import { COPY } from "./copy.js";
 import { itemTitle } from "./notion.js";
 
@@ -60,6 +60,23 @@ export function pickPhoto(photos) {
 export { COMMAND_LINE } from "./commands.js";
 
 export const IMPORTANCE = ["高", "中", "低"];
+/** callback 內的時長代碼（確認卡 dp、編輯面板、/read） */
+export const DCODE = { 短讀: "s", 中讀: "m", 長讀: "l" };
+/** 代碼 → 時長；q／d 是舊版（快讀／深讀）卡片留下的 callback，分別當作短讀、長讀 */
+export const DFROM = { s: "短讀", m: "中讀", l: "長讀", q: "短讀", d: "長讀" };
+
+/** 「⏱ 約 N 分鐘・⚡短讀」；舊資料沒有分鐘數時只列等級，尚未分類則提示 */
+export function timeText(item) {
+  const d = depthOf(item);
+  return d ? (item.est_minutes ? M.metaTime(item.est_minutes, depthLabel(d)) : M.metaLevel(depthLabel(d))) : M.metaUnclassified;
+}
+
+/** 「⏱ 約 N 分鐘・⚡短讀｜重要度：高（理由）」一行：確認卡、每日推播、導讀卡共用；缺的部分略過 */
+export function metaLine(item) {
+  const time = timeText(item);
+  const imp = item.importance ? (item.importance_reason ? M.metaImportanceWhy(item.importance, noCmd(item.importance_reason)) : M.metaImportance(item.importance)) : null;
+  return [time, imp].filter(Boolean).join("｜");
+}
 
 export function keyboard(item, allTags, expanded = false) {
   const mark = (on, s) => (on ? "✅ " : "") + s;
@@ -74,10 +91,10 @@ export function keyboard(item, allTags, expanded = false) {
     rows.push([{ text: B.moreTags, callback_data: `more:${item.id}` }]);
   }
   rows.push(IMPORTANCE.map((p) => ({ text: mark(item.importance === p, B.importance(p)), callback_data: `p:${item.id}:${p}` })));
-  // 消化方式：Gemini 已預選，一顆按鈕切換；不是必按步驟
+  // 時長：LLM 已預選，三選一（點了只暫存，按「收下」才歸檔）
   const cur = depthOf(item);
-  const other = cur === DEPTH.DEEP ? DEPTH.QUICK : DEPTH.DEEP;
-  rows.push([{ text: B.depthToggle(depthLabel(cur), depthLabel(other)), callback_data: `dp:${item.id}` }]);
+  rows.push(DEPTHS.map((d) => ({ text: mark(cur === d, depthLabel(d)), callback_data: `dp:${item.id}:${DCODE[d]}` })));
+  rows.push([{ text: B.accept, callback_data: `ok:${item.id}` }]);
   rows.push([{ text: B.noSave, callback_data: `rm:${item.id}` }]);
   return { inline_keyboard: rows };
 }
@@ -97,7 +114,7 @@ export function formatSummary(item, r, opener) {
   const kp = parseArr(item.key_points).slice(0, 3);
   if (kp.length) lines.push("", ...kp.map((p) => `• ${noCmd(p)}`));
   if (r?.needsScreenshot) lines.push("", M.summaryIncomplete);
-  lines.push("", M.summaryDepth(depthLabel(depthOf(item))), M.summaryChoose);
+  lines.push("", metaLine(item), "", M.summaryAccept);
   return lines.join("\n");
 }
 
@@ -115,7 +132,7 @@ export function pendingMenu(pid, items) {
 /** 導讀卡（每日推播與 /read 共用）：全部重點、清單、注意事項都來自 D1。超過 4096 字截斷並指向 Notion。 */
 export function formatReading(item) {
   const kp = parseArr(item.key_points), li = parseArr(item.list_items), ca = parseArr(item.cautions);
-  const lines = [`📖 ${noCmd(item.title) || M.untitledItem}`, `${item.selected_tag || "其他"}｜${item.importance || "—"}｜${item.platform || "其他"}｜${depthLabel(depthOf(item))}${item.in_progress_at ? `｜${M.inProgress}` : ""}`];
+  const lines = [`📖 ${noCmd(item.title) || M.untitledItem}`, `${item.selected_tag || "其他"}｜${item.platform || "其他"}${item.in_progress_at ? `｜${M.inProgress}` : ""}`, metaLine(item)];
   if (item.is_truncated) lines.push("", M.summaryTruncated);
   if (item.one_liner || item.summary) lines.push("", noCmd(item.one_liner || item.summary));
   if (kp.length) lines.push("", M.readingKeyPoints, ...kp.map((p) => `• ${noCmd(p)}`));

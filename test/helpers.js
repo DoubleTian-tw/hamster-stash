@@ -22,7 +22,7 @@ export function makeDb() {
   };
 }
 
-export const R = (o = {}) => ({ title: "主題：結論", one_liner: "一句話", key_points: ["p1", "p2", "p3", "p4"], list_items: [], cautions: [], tags: ["AI 新聞", "其他"], is_truncated: false, needsScreenshot: false, reason: "", ...o });
+export const R = (o = {}) => ({ title: "主題：結論", one_liner: "一句話", key_points: ["p1", "p2", "p3", "p4"], list_items: [], cautions: [], tags: ["AI 新聞", "其他"], content_type: "新聞資訊", hands_on_minutes: 0, level_override: null, importance: "中", importance_reason: "理由", is_truncated: false, needsScreenshot: false, reason: "", ...o });
 
 export function makeDeps(over = {}) {
   const sent = [];

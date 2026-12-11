@@ -166,7 +166,7 @@ function add(db, o = {}) {
   db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,original_url,title,one_liner,key_points,list_items,cautions,selected_tag,importance,platform,status,notion_page_id,created_at) VALUES (42,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     .run(n, "c" + n, `https://x.y/${n}`, `https://x.y/${n}`, o.title ?? `標題${n}`, "一句話", JSON.stringify(["p1", "p2"]), "[]", "[]", "AI 新聞", "中", "IG", o.status ?? "已歸檔", `pg${n}-bbbb`, o.at ?? "2026-01-01T00:00:00Z");
   const id = db.raw.prepare("SELECT id FROM items WHERE src_key=?").get("c" + n).id;
-  if (o.depth || o.prog) db.raw.prepare("UPDATE items SET depth=?, in_progress_at=? WHERE id=?").run(o.depth ?? null, o.prog ?? null, id);
+  db.raw.prepare("UPDATE items SET depth=?, depth_rubric=3, in_progress_at=? WHERE id=?").run(o.depth ?? "短讀", o.prog ?? null, id);
   return id;
 }
 const cbq = (data, mid, reply_markup) => ({ callback_query: { id: "c", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 }, reply_markup } } });
@@ -197,8 +197,7 @@ describe("場景：剛收藏", () => {
     expect(card).toContain("📌"); // 後接標題
     expectActionRules(card);
     const id = db.raw.prepare("SELECT id, bot_message_id FROM items").get();
-    await handleUpdate(cbq(`t:${id.id}:0`, id.bot_message_id), ENV(db), d);
-    await handleUpdate(cbq(`p:${id.id}:高`, id.bot_message_id), ENV(db), d);
+    await handleUpdate(cbq(`ok:${id.id}`, id.bot_message_id), ENV(db), d);
     const done = d.sent.at(-1);
     expect(pool(COPY.persona.archived).has(done.text.split("\n")[0])).toBe(true);
     expect(done.extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual([COPY.buttons.notion, COPY.buttons.original]); // 後接 Notion 連結
@@ -324,7 +323,7 @@ describe("場景：每日推播與三顆按鈕", () => {
 describe("場景：深讀時段與上限", () => {
   it("深讀時段推播：開場在最前面，後接清單；不報積欠", async () => {
     const { db, d } = setup();
-    add(db, { depth: "深讀" });
+    add(db, { depth: "中讀" });
     await runScheduled({ event: 0, cron: "30 12 * * TUE,THU" }, ENV(db), d);
     const t = d.sent[0].text;
     expect(startsWithAction(t)).toBe(true);
@@ -333,8 +332,8 @@ describe("場景：深讀時段與上限", () => {
   });
   it("進行中已達 2 則：用「抱不住了」提示", async () => {
     const { db, d } = setup();
-    add(db, { depth: "深讀", prog: "2026-02-01T00:00:00Z" }); add(db, { depth: "深讀", prog: "2026-02-02T00:00:00Z" });
-    const fresh = add(db, { depth: "深讀" });
+    add(db, { depth: "長讀", prog: "2026-02-01T00:00:00Z" }); add(db, { depth: "中讀", prog: "2026-02-02T00:00:00Z" });
+    const fresh = add(db, { depth: "長讀" });
     await handleUpdate(cbq(`dv:${fresh}`, 800), ENV(db), d);
     expect(d.sent[0].text.startsWith(COPY.persona.deepFull(2))).toBe(true);
     expectActionRules(d.sent[0].text);
