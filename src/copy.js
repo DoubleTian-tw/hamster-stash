@@ -50,6 +50,12 @@ export function sessionOrdinal(now = new Date()) {
 
 const persona = {
   // ① 剛收藏
+  // 收到連結、開始處理時先回的佔位訊息；處理完會被改成確認卡（或錯誤文案），所以不留在聊天室。不催、不報進度
+  processing: [
+    "（叼回窩裡）收到，正在讀這則…",
+    "（啃了一口）收到囉，我先翻翻這則內容…",
+    "（捧著跑）收到，整理好馬上給你看…",
+  ],
   confirmOpen: [
     "（啪地接住）手速很快嘛，我先整理成這樣，沒問題就塞倉庫：",
     "（接住）又挖到什麼好東西？先幫你理好重點，確認一下：",
@@ -318,6 +324,7 @@ export const COPY = { persona, buttons, commands, msg };
 
 // ───────────── 命名呼叫（呼叫端用） ─────────────
 
+export const processing = () => say("processing", persona.processing);
 export const confirmOpen = () => say("confirmOpen", persona.confirmOpen);
 export const archived = () => say("archived", persona.archived);
 export const feedbackRead = () => say("read", persona.read);

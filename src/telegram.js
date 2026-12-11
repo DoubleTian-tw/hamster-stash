@@ -35,6 +35,9 @@ export function createTelegram(env) {
   return {
     sendMessage: (chat_id, text, extra = {}) => call("sendMessage", { chat_id, text: clip(text), link_preview_options: { is_disabled: true }, ...extra }),
     editText: (chat_id, message_id, text, reply_markup = { inline_keyboard: [] }) => call("editMessageText", { chat_id, message_id, text: clip(text), link_preview_options: { is_disabled: true }, reply_markup }),
+    // 「輸入中…」約 5 秒；只當輔助，呼叫端不等也不在意失敗
+    sendChatAction: (chat_id, action = "typing") => call("sendChatAction", { chat_id, action }),
+    deleteMessage: (chat_id, message_id) => call("deleteMessage", { chat_id, message_id }),
     setMyCommands: () => call("setMyCommands", { commands: MENU_COMMANDS, scope: { type: "default" } }),
     editReplyMarkup: (chat_id, message_id, reply_markup) => call("editMessageReplyMarkup", { chat_id, message_id, reply_markup }),
     answerCallback: (id, text) => call("answerCallbackQuery", { callback_query_id: id, text }),

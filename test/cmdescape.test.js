@@ -3,7 +3,7 @@ import { handleUpdate } from "../src/handler.js";
 import { runScheduled } from "../src/scheduled.js";
 import { noCmd } from "../src/telegram.js";
 import { normalize, dedupeRepeat, SYS } from "../src/gemini.js";
-import { makeDb, makeDeps, ENV, msg, R } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, R, spyEdit } from "./helpers.js";
 
 // 半形斜線 + 英文字母，且前面不是英數字、冒號、斜線、點
 const CMD = /(?<![A-Za-z0-9:/.])\/[A-Za-z]/;
@@ -78,7 +78,7 @@ describe("送出文字不含半形 /指令（D1 仍存原文）", () => {
   it("/read 清單與導讀卡（含清單、注意事項）", async () => {
     const db = makeDb(), d = makeDeps();
     d.edits = [];
-    d.tg.editText = async (c, m, t) => d.edits.push(t);
+    spyEdit(d, async (c, m, t) => d.edits.push(t));
     const id = seed(db);
     await handleUpdate(cb("rl:q:高"), ENV(db), d);
     await handleUpdate(cb(`rv:${id}`), ENV(db), d);

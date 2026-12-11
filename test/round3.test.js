@@ -3,7 +3,7 @@ import { handleUpdate, notionUrlOf } from "../src/handler.js";
 import { createTelegram } from "../src/telegram.js";
 import { sendDigest } from "../src/digest.js";
 import { COPY } from "../src/copy.js";
-import { makeDb, makeDeps, ENV, msg, R } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, R, spyEdit } from "./helpers.js";
 import { GeminiError } from "../src/gemini.js";
 
 const cb = (data, mid = 101) => ({ callback_query: { id: "c", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 } } } });
@@ -20,7 +20,7 @@ async function archived(db, d) {
 describe("不收藏", () => {
   it("確認訊息有「不收藏」按鈕；先確認再取消；不寫 Notion；原訊息改成已取消", async () => {
     const db = makeDb(), archive = vi.fn(), edit = vi.fn(async () => ({})), d = makeDeps({ archive });
-    d.tg.editText = edit;
+    spyEdit(d, edit);
     await send(db, d, msg(URL1));
     const kb = d.sent[0].extra.reply_markup.inline_keyboard.flat();
     expect(kb.some((b) => b.text.includes("不收藏") && b.callback_data === "rm:1")).toBe(true);

@@ -7,7 +7,7 @@ import { buildDigest } from "../src/digest.js";
 import { formatPush } from "../src/reading.js";
 import * as dbm from "../src/db.js";
 import { COPY } from "../src/copy.js";
-import { makeDb, makeDeps, ENV, msg } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, spyEdit } from "./helpers.js";
 
 let n = 0;
 function add(db, o = {}) {
@@ -22,7 +22,7 @@ const events = (db) => db.raw.prepare("SELECT * FROM events ORDER BY id").all();
 const pushCb = (data, mid, reply_markup) => ({ callback_query: { id: "c1", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 }, reply_markup } } });
 const row = (db, id) => db.raw.prepare("SELECT * FROM items WHERE id=?").get(id);
 const cb = (data, mid = 500) => ({ callback_query: { id: "c1", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 } } } });
-const setup = () => { const db = makeDb(), d = makeDeps(); d.answers = []; d.tg.answerCallback = async (_i, t) => d.answers.push(t); d.edits = []; d.tg.editText = async (c, m, t) => d.edits.push({ m, t }); d.marks = []; d.tg.editReplyMarkup = async (c, m, k) => d.marks.push({ m, k }); return { db, d }; };
+const setup = () => { const db = makeDb(), d = makeDeps(); d.answers = []; d.tg.answerCallback = async (_i, t) => d.answers.push(t); d.edits = []; spyEdit(d, async (c, m, t) => d.edits.push({ m, t })); d.marks = []; d.tg.editReplyMarkup = async (c, m, k) => d.marks.push({ m, k }); return { db, d }; };
 afterEach(() => vi.unstubAllGlobals());
 
 describe("排序與推播", () => {

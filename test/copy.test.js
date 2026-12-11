@@ -5,7 +5,7 @@ import { runScheduled } from "../src/scheduled.js";
 import { buildDigest } from "../src/digest.js";
 import { COMMANDS, MENU_COMMANDS, HELP_LINES } from "../src/commands.js";
 import { HELP } from "../src/handler.js";
-import { makeDb, makeDeps, ENV, msg } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, spyEdit } from "./helpers.js";
 
 afterEach(() => setRandom(null));
 
@@ -58,7 +58,7 @@ describe("文案模組掃描：鐵則", () => {
   });
 
   it("不報總積欠數：剛收藏與每日推播不出現累積／未讀／昨天沒看", () => {
-    const keys = ["confirmOpen", "archived", "cancelled", "dailyOpen", "dayDone"];
+    const keys = ["processing", "confirmOpen", "archived", "cancelled", "dailyOpen", "dayDone"];
     for (const k of keys) for (const { path, text } of inGroup(`persona.${k}`)) expect(text, path).not.toMatch(/累積|積欠|未讀|昨天|待閱讀|欠|壓著/);
   });
 
@@ -116,7 +116,7 @@ describe("輪替池", () => {
   it("高頻池：不連續兩次同一句（隨機固定在同一個值也一樣）", () => {
     for (const fixed of [0, 0.5, 0.99999, 0]) {
       setRandom(() => fixed);
-      for (const pool of [COPY.persona.confirmOpen, COPY.persona.archived, COPY.persona.read, COPY.persona.release, COPY.persona.snooze]) {
+      for (const pool of [COPY.persona.processing, COPY.persona.confirmOpen, COPY.persona.archived, COPY.persona.read, COPY.persona.release, COPY.persona.snooze]) {
         let prev = null;
         for (let i = 0; i < 20; i++) { const s = say("t:" + pool[0], pool); expect(s).not.toBe(prev); prev = s; }
       }
@@ -174,7 +174,7 @@ function setup() {
   const db = makeDb(), d = makeDeps();
   d.answers = []; d.edits = []; d.marks = [];
   d.tg.answerCallback = async (_i, t) => d.answers.push(t);
-  d.tg.editText = async (c, m, t) => d.edits.push({ m, t });
+  spyEdit(d, async (c, m, t) => d.edits.push({ m, t }));
   d.tg.editReplyMarkup = async (c, m, k) => d.marks.push({ m, k });
   return { db, d };
 }

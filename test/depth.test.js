@@ -8,7 +8,7 @@ import { archiveToNotion, notionDepthSupported, notionCheck } from "../src/notio
 import { keyboard, formatReading } from "../src/telegram.js";
 import { MENU_COMMANDS } from "../src/commands.js";
 import * as dbm from "../src/db.js";
-import { makeDb, makeDeps, ENV, msg, R } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, R, spyEdit } from "./helpers.js";
 import wrangler from "../wrangler.jsonc?raw";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -26,7 +26,7 @@ const cb = (data, mid = 500) => ({ callback_query: { id: "c1", from: { id: 42 },
 const setup = (over) => {
   const db = makeDb(), d = makeDeps(over);
   d.answers = []; d.tg.answerCallback = async (_i, t) => d.answers.push(t);
-  d.edits = []; d.tg.editText = async (c, m, t, kb) => d.edits.push({ m, t, kb });
+  d.edits = []; spyEdit(d, async (c, m, t, kb) => d.edits.push({ m, t, kb }));
   d.marks = []; d.tg.editReplyMarkup = async (c, m, kb) => d.marks.push({ m, kb });
   return { db, d };
 };

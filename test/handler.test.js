@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { handleUpdate } from "../src/handler.js";
-import { makeDb, makeDeps, ENV, msg, R } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, R, spyEdit } from "./helpers.js";
 import { GeminiError } from "../src/gemini.js";
 
 const cb = (data, mid = 101) => ({ callback_query: { id: "c", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 } } } });
@@ -143,7 +143,7 @@ describe("/save 與補內容", () => {
   it("選項目→補內容重算、舊按鈕失效、待指派被清掉", async () => {
     const { db, d, sum } = await setup();
     await send(db, d, msg("/save 原文很長"));
-    const edit = vi.fn(async () => ({})); d.tg.editText = edit;
+    const edit = vi.fn(async () => ({})); spyEdit(d, edit);
     await send(db, d, cb("s:1:1", 200));
     expect(sum).toHaveBeenCalledTimes(2);
     expect(sum.mock.calls[1][1]).toContain("原文很長");
@@ -242,7 +242,7 @@ describe("確認與歸檔", () => {
     const db = makeDb(), d = makeDeps();
     await send(db, d, msg("https://example.com/a"));
     const mid = rows(db)[0].bot_message_id;
-    const edits = []; d.tg.editText = async (c, m, t, kb) => edits.push({ t, kb });
+    const edits = []; spyEdit(d, async (c, m, t, kb) => edits.push({ t, kb }));
     const text = d.sent[0].text;
     const card = (t) => ({ callback_query: { id: "c", from: { id: 42 }, data: t, message: { message_id: mid, chat: { id: 42 }, text } } });
     await send(db, d, card("p:1:高"));

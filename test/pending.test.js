@@ -12,7 +12,7 @@ describe("/pending 按鈕", () => {
   it("每項一顆按鈕（≤64 bytes），點下去重送確認卡、不呼叫 Gemini、舊卡失效", async () => {
     const db = makeDb(), sum = vi.fn(async () => R({ title: "很長很長很長很長很長很長很長很長標題", is_truncated: true }));
     const d = makeDeps({ summarize: sum });
-    d.tg.editText = vi.fn(async () => ({}));
+    d.tg.editText = vi.fn(d.tg.editText);
     await send(db, d, msg(U));
     const oldMid = rows(db)[0].bot_message_id;
     await send(db, d, msg("/pending"));

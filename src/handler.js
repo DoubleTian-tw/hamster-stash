@@ -3,7 +3,7 @@ import { summarize, classifyDepth, friendlyGeminiError, TAGS } from "./gemini.js
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, DFROM, formatSummary, metaLine, timeText, pendingMenu, pendingMenuText, linkOf, linkText, clip, safeTitle } from "./telegram.js";
 import { estimateItem, LEVEL_MEDIAN } from "./estimate.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
-import { COPY, confirmOpen, archived } from "./copy.js";
+import { COPY, confirmOpen, archived, processing } from "./copy.js";
 import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects, describeNotionError, notionCheck } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
@@ -35,20 +35,45 @@ async function callSummarize(env, d, itemId, content, image) {
   return d.summarize(env, content, image);
 }
 
-async function present(env, d, item, r) {
+/**
+ * 開始處理（要抓網頁或呼叫 Gemini）前先回一則「處理中」佔位訊息＋「輸入中…」，回傳佔位訊息的 id。
+ * 佔位只是輔助：送不出去就回 null，後面照舊走發新訊息的路徑，不影響收藏本身。
+ */
+async function startProcessing(d, chat) {
+  Promise.resolve(d.tg.sendChatAction?.(chat, "typing")).catch(() => {});
+  try { return (await d.tg.sendMessage(chat, processing()))?.message_id ?? null; } catch { return null; }
+}
+
+/**
+ * 把結果送到佔位訊息上（原地改成確認卡或錯誤文案，聊天室不留「處理中」）。
+ * 沒有佔位，或 edit 失敗（太長、訊息被刪等）時，退回發新訊息並刪掉佔位。回傳最後那則訊息（含 message_id）。
+ */
+async function deliver(d, chat, ph, text, extra = {}) {
+  if (ph) {
+    try {
+      await d.tg.editText(chat, ph, text, extra.reply_markup);
+      return { message_id: ph };
+    } catch { /* 退回新訊息 */ }
+  }
+  const sent = await d.tg.sendMessage(chat, text, extra);
+  if (ph) await Promise.resolve(d.tg.deleteMessage?.(chat, ph)).catch(() => {});
+  return sent;
+}
+
+async function present(env, d, item, r, ph) {
   // 時長由程式依「內容類型＋原文字數」換算；原文被截斷時 LLM 會給 level_override。標籤、重要度、時長都預選 LLM 的建議
   const cur = await db.getItem(env.DB, item.id);
   const est = estimateItem({ content_type: r.content_type, hands_on_minutes: r.hands_on_minutes, level_override: r.level_override, raw_text: cur?.raw_text ?? item.raw_text });
   await db.setResult(env.DB, item.id, { ...r, ...est });
   const fresh = await db.getItem(env.DB, item.id);
-  const sent = await d.tg.sendMessage(item.chat_id, formatSummary(fresh, r, confirmOpen()), { reply_markup: keyboard(fresh, TAGS) });
+  const sent = await deliver(d, item.chat_id, ph, formatSummary(fresh, r, confirmOpen()), { reply_markup: keyboard(fresh, TAGS) });
   // 舊訊息的按鈕失效（callback 也會比對 bot_message_id）
-  if (item.bot_message_id) await d.tg.editText(item.chat_id, item.bot_message_id, MOVED).catch(() => {});
+  if (item.bot_message_id && item.bot_message_id !== sent.message_id) await d.tg.editText(item.chat_id, item.bot_message_id, MOVED).catch(() => {});
   await db.update(env.DB, item.id, { bot_message_id: sent.message_id });
 }
 
-async function failSummary(env, d, item, why) {
-  const sent = await d.tg.sendMessage(item.chat_id, `${why}\n${M.failSummaryTail(linkOf(item))}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } });
+async function failSummary(env, d, item, why, ph) {
+  const sent = await deliver(d, item.chat_id, ph, `${why}\n${M.failSummaryTail(linkOf(item))}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } });
   await db.update(env.DB, item.id, { bot_message_id: sent.message_id }).catch(() => {});
 }
 
@@ -63,12 +88,14 @@ function composeContent(page, platform, ref) {
   return parts.join("\n");
 }
 
-async function processLink(env, d, { chat, messageId, idx, url, ref }) {
+/** 收連結：重複收藏回「已收藏過」（不發佔位）；其餘建立紀錄並回佔位訊息。回傳要接著處理的項目，沒有就 null */
+async function prepareLink(env, d, { chat, messageId, idx, url, ref }) {
   const norm = normalizeUrl(url);
   const existing = await db.findByNorm(env.DB, norm);
   let item;
   if (existing && ![db.STATUS.UNSUMMARIZED, db.STATUS.CANCELLED].includes(existing.status)) {
-    return void (await d.tg.sendMessage(chat, M.alreadySaved(existing.status, linkText(existing))));
+    await d.tg.sendMessage(chat, M.alreadySaved(existing.status, linkText(existing)));
+    return null;
   } else if (existing) {
     // 先前失敗的「未摘要」或已取消的收藏：重用原紀錄並重置（已取消者重新收藏算一次 saved）
     await db.resetItem(env.DB, existing.id, url);
@@ -78,16 +105,38 @@ async function processLink(env, d, { chat, messageId, idx, url, ref }) {
     item = await db.createItem(env.DB, { chat_id: chat, message_id: messageId, idx, url, original_url: url, url_norm: norm, platform: platformOf(url), raw_text: ref });
     if (item) await logEvent(env, item.id, db.EVENT.SAVED, db.SOURCE.MANUAL);
   }
-  if (!item) return; // 重複更新
+  if (!item) return null; // 重複更新
+  return { item, url, ref, ph: await startProcessing(d, chat) };
+}
+
+async function runLink(env, d, { item, url, ref, ph }) {
   const page = await d.fetchPage(url);
-  if (!page.ok && !ref) return failSummary(env, d, item, `${P.fetchFail}\n${M.fetchReason(page.reason)}`);
+  if (!page.ok && !ref) return failSummary(env, d, item, `${P.fetchFail}\n${M.fetchReason(page.reason)}`, ph);
   const content = composeContent(page, item.platform, ref);
   await db.update(env.DB, item.id, { raw_text: content });
   try {
-    await present(env, d, item, await callSummarize(env, d, item.id, content, null));
+    await present(env, d, item, await callSummarize(env, d, item.id, content, null), ph);
   } catch (e) {
-    await failSummary(env, d, item, friendlyGeminiError(e));
+    await failSummary(env, d, item, friendlyGeminiError(e), ph);
   }
+}
+
+/** 一次多個連結：每則各自一則佔位（先全部回齊，讓每則都馬上看到處理中），再依序處理、各自換成結果 */
+async function processLinks(env, d, { chat, messageId, urls, ref }) {
+  const jobs = [];
+  for (const [idx, url] of urls.entries()) {
+    const job = await prepareLink(env, d, { chat, messageId, idx, url, ref });
+    if (job) jobs.push(job);
+  }
+  let failure = null;
+  for (const job of jobs) {
+    try { await runLink(env, d, job); } catch (e) {
+      // 這則出意外也不能讓後面的連結停在「處理中」：把它的佔位換成錯誤文案，最後再丟出讓外層記錄
+      failure ??= e;
+      await deliver(d, chat, job.ph, P.glitch).catch(() => {});
+    }
+  }
+  if (failure) throw failure;
 }
 
 async function newCollectionFromContent(env, d, { chat, messageId, content, fileId }) {
@@ -95,18 +144,17 @@ async function newCollectionFromContent(env, d, { chat, messageId, content, file
   if (urls.length) {
     let rest = content;
     for (const u of urls) rest = rest.replace(u, "");
-    rest = rest.trim();
-    for (const [i, url] of urls.entries()) await processLink(env, d, { chat, messageId, idx: i, url, ref: rest });
-    return;
+    return processLinks(env, d, { chat, messageId, urls, ref: rest.trim() });
   }
   const item = await db.createItem(env.DB, { chat_id: chat, message_id: messageId, idx: 0, platform: "其他", raw_text: content || null });
   if (!item) return;
   await logEvent(env, item.id, db.EVENT.SAVED, db.SOURCE.MANUAL);
+  const ph = await startProcessing(d, chat);
   try {
     const image = fileId ? await d.tg.downloadPhoto(fileId) : null;
-    await present(env, d, item, await callSummarize(env, d, item.id, content, image));
+    await present(env, d, item, await callSummarize(env, d, item.id, content, image), ph);
   } catch (e) {
-    await failSummary(env, d, item, e?.kind || e?.status ? friendlyGeminiError(e) : M.downloadImageFail);
+    await failSummary(env, d, item, e?.kind || e?.status ? friendlyGeminiError(e) : M.downloadImageFail, ph);
   }
 }
 
@@ -114,17 +162,18 @@ async function newCollectionFromContent(env, d, { chat, messageId, content, file
 async function supplement(env, d, item, { text, fileId }) {
   if (item.status !== db.STATUS.PENDING) return void (await d.tg.sendMessage(item.chat_id, item.status === db.STATUS.DONE ? NO_SUPPLEMENT_DONE : M.noSupplement));
   const combined = [item.raw_text, text && `補充內容：\n${text}`].filter(Boolean).join("\n\n");
+  const ph = await startProcessing(d, item.chat_id);
   let image = null;
   if (fileId) {
-    try { image = await d.tg.downloadPhoto(fileId); } catch { return void (await d.tg.sendMessage(item.chat_id, M.downloadPhotoFail)); }
+    try { image = await d.tg.downloadPhoto(fileId); } catch { return void (await deliver(d, item.chat_id, ph, M.downloadPhotoFail)); }
   }
   try {
     const r = await callSummarize(env, d, item.id, combined, image);
     r.needsScreenshot = false; // 已補過，不再追問
     await db.update(env.DB, item.id, { raw_text: combined });
-    await present(env, d, item, r);
+    await present(env, d, item, r, ph);
   } catch (e) {
-    await d.tg.sendMessage(item.chat_id, `${friendlyGeminiError(e)}\n${M.supplementKeep}`);
+    await deliver(d, item.chat_id, ph, `${friendlyGeminiError(e)}\n${M.supplementKeep}`);
   }
 }
 
@@ -203,8 +252,7 @@ async function handleMessage(msg, env, d) {
     let rest = text;
     for (const u of urls) rest = rest.replace(u, "");
     rest = rest.trim();
-    for (const [i, url] of urls.slice(0, MAX_LINKS).entries()) await processLink(env, d, { chat, messageId: msg.message_id, idx: i, url, ref: rest });
-    return;
+    return processLinks(env, d, { chat, messageId: msg.message_id, urls: urls.slice(0, MAX_LINKS), ref: rest });
   }
   if (boundItem) return supplement(env, d, boundItem, { text });
   if (replied?.from?.is_bot) return showMenu(env, d, msg, { kind: "text", content: text });
@@ -373,17 +421,18 @@ async function handlePendingCallback(kind, id, cb, env, d) {
   // rs
   if (item.status !== db.STATUS.UNSUMMARIZED) return void (await d.tg.answerCallback(cb.id, M.alreadySummarized));
   await d.tg.answerCallback(cb.id, M.resummarizing);
+  const ph = await startProcessing(d, chat);
   let content = item.raw_text || "";
   if (!content && item.url) {
     const page = await d.fetchPage(item.url);
     content = composeContent(page, item.platform, "");
-    if (!content) return void (await d.tg.sendMessage(chat, `${P.fetchFail}\n${M.pasteOrScreenshot(linkText(item))}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } }));
+    if (!content) return void (await deliver(d, chat, ph, `${P.fetchFail}\n${M.pasteOrScreenshot(linkText(item))}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } }));
     await db.update(env.DB, item.id, { raw_text: content });
   }
   try {
-    await present(env, d, item, await callSummarize(env, d, item.id, content, null));
+    await present(env, d, item, await callSummarize(env, d, item.id, content, null), ph);
   } catch (e) {
-    await d.tg.sendMessage(chat, `${friendlyGeminiError(e)}\n${M.keepUnsummarized}\n🔗 ${linkText(item)}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } });
+    await deliver(d, chat, ph, `${friendlyGeminiError(e)}\n${M.keepUnsummarized}\n🔗 ${linkText(item)}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } });
   }
 }
 
