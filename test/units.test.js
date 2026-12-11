@@ -91,7 +91,7 @@ describe("digest", () => {
     const t = await buildDigest(makeDb());
     expect(t).toMatch(/^（[^）]{2,6}）/);
     expect(t).not.toContain("0 則");
-    expect(t.endsWith("指令：/pending /save /remove /read /weekly /help")).toBe(true);
+    expect(t.endsWith("指令：/pending /save /remove /read /learn /weekly /help")).toBe(true);
   });
   it("待確認筆數＋依重要度排序、排除舊的", async () => {
     const db = makeDb();

@@ -14,6 +14,9 @@ export const depthLabel = (d) => (isDepth(d) ? `${DEPTH_ICON[d]}${d}` : "");
 /** 中讀、長讀併入深讀時段 */
 export const isDeepForm = (d) => d === DEPTH.MID || d === DEPTH.LONG;
 export const MAX_IN_PROGRESS = 2;
+/** 內容類型為「資源清單」（例如免費課程目錄）的項目才有「📚 挑課」 */
+export const RESOURCE_LIST = "資源清單";
+export const isResourceList = (item) => item?.content_type === RESOURCE_LIST;
 /** 目前時長判斷準則的版本；改準則時加 1，/sort all 會重判版本較低的項目 */
 export const DEPTH_RUBRIC = 3;
 /** 「已分類」的最低準則版本：depth 空或準則版本低於此值者視為尚未分類，不進每日推播與 /read */
@@ -222,3 +225,50 @@ export async function applyNotionStates(db, notionStates, { now = new Date().toI
   }
   return out;
 }
+
+// ---- 學習收藏庫（/learn）：一門一筆，只存在 D1 ----
+export const LEARN = { TODO: "待學", DOING: "學習中", DONE: "學完" };
+/** 課程摘要字數上限 */
+export const LEARN_SUMMARY_MAX = 30;
+/** 學習中的課出現在深讀時段的上限（不計入「進行中上限 2」） */
+export const LEARN_DEEP_MAX = 5;
+
+/** 這篇來源已存過的課名（同名略過用） */
+export async function learnNamesOf(db, source_item_id) {
+  return new Set((await db.prepare("SELECT name FROM learn_items WHERE source_item_id=?").bind(source_item_id).all()).results.map((r) => r.name));
+}
+
+/** 存入勾選的課；同一篇來源裡同名的略過。回傳 { added, skipped } */
+export async function addLearnItems(db, chat_id, source_item_id, courses) {
+  let added = 0;
+  const now = new Date().toISOString();
+  for (const c of courses) {
+    const r = await db.prepare("INSERT OR IGNORE INTO learn_items (chat_id,source_item_id,name,summary,status,created_at) VALUES (?,?,?,?,?,?)")
+      .bind(chat_id, source_item_id, c.name, c.summary ?? null, LEARN.TODO, now).run();
+    if (r.meta?.changes) added++;
+  }
+  return { added, skipped: courses.length - added };
+}
+
+/** 一門課＋來源文章的標題與連結（標題為空時用原文第一行等後備，由呼叫端的 itemTitle 處理） */
+export const getLearn = (db, id) =>
+  db.prepare("SELECT l.*, i.title AS src_title, i.raw_text AS src_raw, i.one_liner AS src_one, i.url AS src_url, i.original_url AS src_original FROM learn_items l LEFT JOIN items i ON i.id=l.source_item_id WHERE l.id=?").bind(id).first();
+
+const LEARN_OPEN = `status IN ('${LEARN.TODO}','${LEARN.DOING}')`;
+/** /learn 清單：待學＋學習中，學習中在前，其餘依存入時間 */
+export const listLearn = async (db, limit = 5, offset = 0) =>
+  (await db.prepare(`SELECT * FROM learn_items WHERE ${LEARN_OPEN} ORDER BY status='${LEARN.DOING}' DESC, created_at, id LIMIT ? OFFSET ?`).bind(limit, offset).all()).results;
+export const countLearn = async (db) =>
+  (await db.prepare(`SELECT COUNT(*) AS n FROM learn_items WHERE ${LEARN_OPEN}`).first()).n;
+/** 深讀時段的「📚 學習中」：按「開始學」的課，開始早→晚 */
+export const listLearning = async (db, limit = LEARN_DEEP_MAX) =>
+  (await db.prepare("SELECT * FROM learn_items WHERE status=? ORDER BY started_at, id LIMIT ?").bind(LEARN.DOING, limit).all()).results;
+
+/** 改狀態：開始學記 started_at、學完記 done_at */
+export async function setLearnStatus(db, id, status) {
+  const now = new Date().toISOString();
+  if (status === LEARN.DOING) await db.prepare("UPDATE learn_items SET status=?, started_at=COALESCE(started_at,?) WHERE id=?").bind(status, now, id).run();
+  else if (status === LEARN.DONE) await db.prepare("UPDATE learn_items SET status=?, done_at=? WHERE id=?").bind(status, now, id).run();
+  else await db.prepare("UPDATE learn_items SET status=? WHERE id=?").bind(status, id).run();
+}
+export const deleteLearn = (db, id) => db.prepare("DELETE FROM learn_items WHERE id=?").bind(id).run();

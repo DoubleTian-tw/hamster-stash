@@ -1,5 +1,5 @@
 import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
-import { summarize, classifyDepth, friendlyGeminiError, TAGS } from "./gemini.js";
+import { summarize, classifyDepth, extractCourses, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, DFROM, formatSummary, metaLine, timeText, pendingMenu, pendingMenuText, linkOf, linkText, clip, safeTitle } from "./telegram.js";
 import { estimateItem, LEVEL_MEDIAN } from "./estimate.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
@@ -8,11 +8,12 @@ import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDept
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
 import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent } from "./reading.js";
+import { handleLearnCallback, showLearn, LEARN_KINDS } from "./learn.js";
 export { notionUrlOf } from "./reading.js";
 
 const { buttons: B, msg: M, persona: P } = COPY;
 
-const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelects: setNotionSelects, notionCheck });
+const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, extractCourses, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelects: setNotionSelects, notionCheck });
 
 const MAX_LINKS = 3;
 export const HINT = M.hint(COMMAND_LINE);
@@ -226,6 +227,7 @@ async function handleMessage(msg, env, d) {
       return void (await d.tg.sendMessage(chat, body, { reply_markup: { inline_keyboard: kb } }));
     }
     if (name === "read") return handleReadCommand(env, d, chat);
+    if (name === "learn") return showLearn(env, d, chat);
     if (name === "notioncheck") return void (await d.tg.sendMessage(chat, await (d.notionCheck ?? notionCheck)(env))); // 只有 owner 能用，不列在選單
     if (name === "sort") return sortDepth(env, d, chat, /^all$/i.test(arg)); // 只有 owner 能用（handleUpdate 已擋其他人），不列在選單
     if (name === "weekly") { // 與週日 cron 同一個彙整函式，只推訊息（先同步 Notion 狀態）
@@ -444,6 +446,7 @@ async function handleCallback(cb, env, d) {
   }
   if (["s", "sn", "sc"].includes(kind)) return handleMenuCallback(kind, a, b, cb, env, d);
   if (["rt", "rl", "rx", "rv", "rd", "rr", "sk", "sb", "sd", "rb", "ip", "dv", "ed", "eu", "ev", "ex", "rp", "rq", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d, c);
+  if (LEARN_KINDS.includes(kind)) return handleLearnCallback(kind, a, b, c, cb, env, d);
   if (["pc", "rs"].includes(kind)) return handlePendingCallback(kind, a, cb, env, d);
   if (["rm", "rmy", "rmn"].includes(kind)) return handleRemoveCallback(kind, a, b, cb, env, d);
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;

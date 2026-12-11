@@ -34,6 +34,9 @@ export function doneButtons(item) {
 }
 
 const editButton = (item, ctx, text = B.edit) => ({ text, callback_data: `ed:${item.id}:${ctx}` });
+/** 「📚 挑課」：只有內容類型為資源清單的項目才有；按下去由 learn.js 處理（lc） */
+const pickButton = (item, text = B.pickCourses) => ({ text, callback_data: `lc:${item.id}` });
+const pickRow = (item) => (db.isResourceList(item) ? [pickButton(item)] : []);
 
 /** 編輯來源 → 事件 source。d＝每日推播卡、e＝從推播卡展開的獨立編輯卡（同屬每日）、p＝深讀時段、r＝/read */
 const EDIT_SOURCE = { d: SOURCE.DAILY, e: SOURCE.DAILY, p: SOURCE.DEEP, r: SOURCE.READ };
@@ -91,9 +94,9 @@ export function readingKeyboard(item, ctx = "r") {
   if (ctx === "r") {
     const row = [];
     if (db.isDeepForm(db.depthOf(item)) && !item.in_progress_at) row.push({ text: B.setInProgress, callback_data: `ip:${item.id}` });
-    row.push(editButton(item, ctx));
+    row.push(editButton(item, ctx), ...pickRow(item));
     rows.push(row);
-  } else if (ctx === "p") rows.push([editButton(item, ctx)]);
+  } else if (ctx === "p") rows.push([editButton(item, ctx), ...pickRow(item)]);
   else if (ctx === "e") return { inline_keyboard: [[editButton(item, ctx)], ...(doneButtons(item)?.inline_keyboard ?? [])] };
   const links = doneButtons(item);
   if (links) rows.push(...links.inline_keyboard);
@@ -111,6 +114,8 @@ export function pushKeyboard(items) {
       ]),
       // 編輯鈕獨立一列，避免每則一列塞 4 顆按鈕
       items.map((it, i) => editButton(it, "d", B.editN(i + 1))),
+      // 資源清單類（例如免費課程目錄）的「📚 挑課」再獨立一列；沒有清單類就不出現
+      ...[items.flatMap((it, i) => (db.isResourceList(it) ? [pickButton(it, B.pickCoursesN(i + 1))] : []))].filter((r) => r.length),
     ],
   };
 }
@@ -144,8 +149,8 @@ export async function sendReadingCard(env, d, chat, item, ctx = "r") {
   await d.tg.sendMessage(chat, formatReading(item), { reply_markup: readingKeyboard(item, ctx) });
 }
 
-/** 深讀時段訊息：上次挑的（進行中）在上，下面分「⏱ 中讀」「📖 長讀」兩區候選（各最多 5 則）；每則一顆標題按鈕 */
-export function formatDeepSession(inProgress, mid, long, now = new Date()) {
+/** 深讀時段訊息：上次挑的（進行中）在上，下面分「⏱ 中讀」「📖 長讀」兩區候選（各最多 5 則），最後是「📚 學習中」的課（按過「開始學」，最多 5 門，不算進「進行中上限 2」）；每則一顆標題按鈕 */
+export function formatDeepSession(inProgress, mid, long, now = new Date(), learning = []) {
   const lines = [deepOpen(now)];
   if (inProgress.length) lines.push("", M.deepInProgressHead, ...inProgress.map((it, i) => `${i + 1}. ${safeTitle(it)}`));
   const section = (head, rows) => {
@@ -153,21 +158,24 @@ export function formatDeepSession(inProgress, mid, long, now = new Date()) {
   };
   section(M.deepMidHead(DEEP_LIST), mid);
   section(M.deepLongHead(DEEP_LIST), long);
+  if (learning.length) lines.push("", M.learnDeepHead(db.LEARN_DEEP_MAX), ...learning.map((l, i) => `${i + 1}. ${noCmd(l.name)}${l.summary ? `\n   ${noCmd(l.summary)}` : ""}`));
   lines.push("", M.deepFoot(db.MAX_IN_PROGRESS));
   return clip(lines.join("\n"));
 }
 
-export function deepSessionKeyboard(inProgress, mid, long) {
+export function deepSessionKeyboard(inProgress, mid, long, learning = []) {
   const btn = (it, mark) => [{ text: `${mark}${itemTitle(it)}`.slice(0, 40), callback_data: `dv:${it.id}` }];
-  return { inline_keyboard: [...inProgress.map((it) => btn(it, "🚧 ")), ...mid.map((it) => btn(it, "⏱ ")), ...long.map((it) => btn(it, "📖 "))] };
+  // 學習中的課：點了另外送一則詳情（lv 的 "n"），開始學／學完了／移除都在那則上
+  const learn = (l) => [{ text: `📚 ${l.name}`.slice(0, 40), callback_data: `lv:${l.id}:n` }];
+  return { inline_keyboard: [...inProgress.map((it) => btn(it, "🚧 ")), ...mid.map((it) => btn(it, "⏱ ")), ...long.map((it) => btn(it, "📖 ")), ...learning.map(learn)] };
 }
 
 /** 深讀時段（台灣週二、週四 20:30 與週六 10:00）：同步 → 進行中＋中讀、長讀兩區候選一則訊息；都沒有就不發 */
 export async function pushDeepSession(env, d) {
   await safeSync(env, d);
-  const [inProgress, mid, long] = await Promise.all([db.listInProgress(env.DB), db.listDeepCandidates(env.DB, DEPTH.MID, DEEP_LIST), db.listDeepCandidates(env.DB, DEPTH.LONG, DEEP_LIST)]);
-  if (!inProgress.length && !mid.length && !long.length) return;
-  await d.tg.sendMessage(ownerId(env), formatDeepSession(inProgress, mid, long), { reply_markup: deepSessionKeyboard(inProgress, mid, long) });
+  const [inProgress, mid, long, learning] = await Promise.all([db.listInProgress(env.DB), db.listDeepCandidates(env.DB, DEPTH.MID, DEEP_LIST), db.listDeepCandidates(env.DB, DEPTH.LONG, DEEP_LIST), db.listLearning(env.DB, db.LEARN_DEEP_MAX)]);
+  if (!inProgress.length && !mid.length && !long.length && !learning.length) return;
+  await d.tg.sendMessage(ownerId(env), formatDeepSession(inProgress, mid, long, new Date(), learning), { reply_markup: deepSessionKeyboard(inProgress, mid, long, learning) });
 }
 
 /** 每日推播：同步 → 取最多 3 則 → 一則訊息送出 → 舊推播卡失效、記 last_pushed_at／push_message_id／pushed 事件。沒有待閱讀就不發。 */
@@ -261,7 +269,7 @@ async function markPushRow(d, cb, itemId, label) {
   if (idx < 0) return false;
   const no = String(kb[idx][0]?.text || "").match(/^\d+/)?.[0];
   const next = kb
-    .map((row, i) => (i === idx ? [{ text: `${no ? no + " " : ""}${label}`, callback_data: "nop" }] : row.filter((b) => b?.callback_data !== `ed:${itemId}:d`)))
+    .map((row, i) => (i === idx ? [{ text: `${no ? no + " " : ""}${label}`, callback_data: "nop" }] : row.filter((b) => b?.callback_data !== `ed:${itemId}:d` && b?.callback_data !== `lc:${itemId}`)))
     .filter((row) => row.length);
   await d.tg.editReplyMarkup(cb.message.chat.id, cb.message.message_id, { inline_keyboard: next }).catch(() => {});
   // 整張推播卡每則都已「看完」或「放生」（「下次再說」的那列不算）→ 當天收工

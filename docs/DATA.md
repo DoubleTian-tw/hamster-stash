@@ -26,7 +26,7 @@
 
 ---
 
-## 2. D1 資料表結構（目前生效至 `0008_three_level.sql`）
+## 2. D1 資料表結構（目前生效至 `0009_learn.sql`）
 
 ### 2.1 `items`（收藏主表）
 | 欄位 | 型別 | 預設／約束 | 用途 |
@@ -66,6 +66,7 @@
 | `hands_on_minutes` | INTEGER | | 工具教學照做的預估分鐘，其他類型 0（`0008`） |
 | `importance_reason` | TEXT | | LLM 給重要度的一句話理由；使用者改重要度時清空（`0008`） |
 | `importance_prev` | TEXT | | `/sort` 重判重要度前的舊值，可還原：`UPDATE items SET importance=importance_prev WHERE importance_prev IS NOT NULL`（`0008`） |
+| `courses_json` | TEXT | | 第一次按「📚 挑課」時拆出的課程清單（JSON：`[{name, summary}]`，摘要 ≤30 字、無連結）；NULL＝還沒拆過，拆出空清單時不寫入（`0009`） |
 | `created_at` | TEXT | NOT NULL | 建立時間（ISO 8601 UTC） |
 
 - **索引**：`idx_items_status_created (status, created_at)`、`idx_items_url_norm (url_norm)`、`idx_items_bot_message (chat_id, bot_message_id)`。
@@ -94,6 +95,24 @@
 - **索引**：`idx_events_type_created (type, created_at)`、`idx_events_item (item_id)`。
 - **用途**：週彙整「短讀有下文率」（近 7 天短讀項目的 `done`＋`released` ÷ 近 7 天新增短讀則數）、深讀時段統計（`picked`＋`source=deep` 依台灣日期分組）與「待讀量比上週增減」（新增 − `done` − `released` ＋ `revived`）；`/read` 已放生清單依最近 `released` 事件排序；`summarize_call` 供估算 Gemini 免費層用量。
 - Notion 同步造成的狀態變更記 `source=manual`；`已取消` 經同步還原屬修正誤判，不記事件。
+
+### 2.4 `learn_items`（學習收藏庫，`0009`）
+資源清單類收藏裡「想學的課」，一門一筆；只存 D1、不同步 Notion、不存課程連結（連結回 `source_item_id` 的原文章看）。
+| 欄位 | 型別 | 預設／約束 | 用途 |
+|---|---|---|---|
+| `id` | INTEGER | PK AUTOINCREMENT | 課程 ID（`/learn` 按鈕 callback 用） |
+| `chat_id` | INTEGER | NOT NULL | Telegram 對話 ID |
+| `source_item_id` | INTEGER | REFERENCES items(id) | 來自哪篇收藏（詳情顯示來源標題與原文章連結） |
+| `name` | TEXT | NOT NULL | 課程名稱（沿用原文，已去連結） |
+| `summary` | TEXT | | 30 字內摘要（程式端強制截斷、去連結） |
+| `status` | TEXT | NOT NULL DEFAULT `'待學'` | `待學`／`學習中`／`學完`（`LEARN` in `src/db.js`）；「移除」直接刪列 |
+| `created_at` | TEXT | NOT NULL | 存入時間 |
+| `started_at` | TEXT | | 按「開始學」的時間；`學習中` 的課依此排序進深讀時段 |
+| `done_at` | TEXT | | 按「學完了」的時間 |
+
+- **索引**：`idx_learn_source_name (source_item_id, name)` UNIQUE（同一篇來源裡同名的課只存一筆，重複存入以 `INSERT OR IGNORE` 略過）、`idx_learn_status (status, created_at)`。
+- **清單**：`/learn` 列 `待學`＋`學習中`（學習中在前，每頁 5 筆）；深讀時段「📚 學習中」列 `status='學習中'` 最多 5 筆，不算進 `items` 的「進行中上限 2」。
+- 目前不寫 `events`；拆課的 Gemini 呼叫記一筆 `summarize_call`（`source=manual`）。
 
 ---
 

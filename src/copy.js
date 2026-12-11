@@ -122,6 +122,19 @@ const persona = {
   pendingOpen: "（翻翻口袋）這幾則還沒確認要不要收進倉庫：",
   pendingEmpty: "（拍拍手）口袋清空了，沒有待確認的項目。",
 
+  // 學習收藏庫（/learn）
+  learnPick: "（攤開小本本）這篇裡你想學哪幾門？點一下勾選，選好按「存入」：",
+  learnNoCourses: "（翻了翻）這篇我拆不出一門一門的課，可能內容沒抓完整，先回原文挑吧。",
+  learnSaved: (n, skipped) => (Number(n) > 0
+    ? `（收進小本本）存了 ${n} 門，打 /learn 就能翻${Number(skipped) > 0 ? `；另外 ${skipped} 門之前就存過，略過` : ""}。`
+    : "（翻翻小本本）這幾門之前都存過了，沒有新增。"),
+  learnOpen: "（翻開小本本）想學的課都在這，點一門看詳情：",
+  learnEmpty: "（探頭看小本本）收藏庫還是空的。資源清單類的短讀卡上有「📚 挑課」，勾想學的課存進來。",
+  learnStarted: "（捲起袖子）開學囉，這門會出現在深讀時段的「📚 學習中」。",
+  learnFinished: "（蓋章）學完一門，從清單畢業了。",
+  learnRemoved: "（劃掉）這門先移除，小本本清爽一點。",
+  learnCancelled: "（收起小本本）好，這篇先不挑。",
+
   // ⑥ 邊界與錯誤
   quota: "（頰囊塞滿了）今天的整理額度用完了，先休息一下，明天再繼續囤！",
   fetchFail: "（抓抓頭）這個連結我翻不開，直接把內文複製貼給我，我一樣幫你整理。",
@@ -161,6 +174,16 @@ const buttons = {
   accept: "✅ 收下",
   released: (n) => `🫳 已放生 (${n})`,
   level: (l, n) => `${l} (${n})`,
+  pickCourses: "📚 挑課",
+  pickCoursesN: (n) => `📚 挑課 ${n}`,
+  learnSave: (n) => `💾 存入 (${n})`,
+  learnPrev: "⬅️ 上五筆",
+  learnNext: "➡️ 下五筆",
+  learnStart: "▶️ 開始學",
+  learnFinish: "🎓 學完了",
+  learnRemove: "🗑 移除",
+  learnBack: "⬅️ 回收藏庫",
+  learnSeeAll: "📚 看收藏庫",
 };
 
 // ───────────── 指令清單（選單與 /help 的唯一來源，commands.js 由此產生） ─────────────
@@ -170,6 +193,7 @@ const commands = [
   { command: "save", usage: "內容", menu: "補內容或存純文字", help: "補內容給待補的收藏，或存成新收藏" },
   { command: "remove", menu: "移除待確認的項目", help: "移除待確認或未摘要的項目" },
   { command: "read", menu: "閱讀收藏", help: "選短讀／中讀／長讀與重要度挑一則來讀，或救回放生的收藏；每天 08:00 也會推 3 則短讀" },
+  { command: "learn", menu: "學習收藏庫", help: "看挑進收藏庫的課，可開始學、學完了或移除；開始學的課會出現在深讀時段" },
   { command: "weekly", menu: "查看每週彙整", help: "手動查看每週彙整" },
   { command: "help", menu: "使用說明", help: "顯示這份說明" },
 ];
@@ -178,7 +202,7 @@ const commands = [
 
 const msg = {
   hint: (commandLine) => `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${commandLine}`,
-  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，標籤、重要度與時長都幫你預選好，按「✅ 收下」就歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖",
+  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，標籤、重要度與時長都幫你預選好，按「✅ 收下」就歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖\n• 資源清單類（例如免費課程目錄）的卡片上有「📚 挑課」，勾想學的課存進 /learn 收藏庫",
   unknownCommand: "不認識這個指令。",
   moved: "已移到下方（請用最新的那張卡）",
   safe: { 已歸檔: "這筆已經歸檔了", 已取消: "這筆已取消收藏", 閱讀完畢: "這筆已經讀完了", 已放生: "這筆已經放生了" },
@@ -298,6 +322,21 @@ const msg = {
   sortLeft: (left, cmd) => (left > 0 ? `還剩 ${left} 則，需要再打一次 ${cmd}。` : "全部處理完了，不用再打。"),
   sortFix: "判斷不準的話，用 /read 展開那則，按「✏️ 編輯」修正。",
   sortImp: (from, to) => `［重要度 ${from}→${to}］`,
+
+  // 學習收藏庫
+  learnPickHint: "點課名勾選或取消，按「💾 存入」才會寫進收藏庫。",
+  learnPickCount: (n) => `已勾 ${n} 門`,
+  learnPickSaved: "［已存］",
+  learnPickNone: "還沒勾任何一門",
+  learnPickNotLearnable: "這篇不是資源清單，沒有挑課",
+  learnPickStale: "這個挑課面板已失效，請從原卡片重新打開",
+  learnPageLine: (page, pages, total) => `第 ${page}／${pages} 頁，共 ${total} 門`,
+  learnSource: (title) => `來源：${title}`,
+  learnStatus: (status) => `狀態：${status}`,
+  learnRemoveAsk: (name) => `確定從收藏庫移除這門課？\n${name}`,
+  learnGone: "這門課已經不在收藏庫了",
+  learnSourceGone: "來源文章已不在了",
+  learnDeepHead: (max) => `📚 學習中（你按過「開始學」的課，最多 ${max} 門，點課名看詳情）`,
 
   // 每週彙整
   digestTitle: "📬 每週收藏彙整",

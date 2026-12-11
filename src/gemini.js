@@ -202,3 +202,59 @@ export function composeDepthInput(item) {
 /** 重判一則已歸檔項目的內容類型與重要度；與摘要共用逾時（30 秒）與重試規則。回傳 { content_type, hands_on_minutes, level_override, importance, importance_reason }，時長由呼叫端用 estimateItem 換算 */
 export const classifyDepth = (env, item, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) =>
   withRetry(env, composeDepthInput(item), null, DEPTH_MODE, sleep);
+
+// ---- 拆課（/learn 的「📚 挑課」）：資源清單類收藏 → 一門一門的課，單次精簡呼叫 ----
+export const COURSE_SUMMARY_MAX = 30;
+const COURSE_NAME_MAX = 40;
+export const COURSE_MAX = 20;
+const COURSE_SCHEMA = {
+  type: "object",
+  properties: {
+    courses: {
+      type: "array", maxItems: COURSE_MAX,
+      description: "原文提到的課程，一門一筆，依原順序；原文沒有具體課程就回傳空陣列",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "課程名稱，沿用原文，不含連結" },
+          summary: { type: "string", description: `${COURSE_SUMMARY_MAX} 字內，這門課教什麼；不含連結` },
+        },
+        required: ["name", "summary"],
+      },
+    },
+  },
+  required: ["courses"],
+};
+const COURSE_SYS = `你是個人收藏的整理助手。從我提供的內容挑出提到的「課程」，一門一筆。只根據內容整理，不得補充原文沒有的課程，也不要推測。輸出繁體中文（台灣用語）；課名與產品名保留原文寫法。
+- name：課程名稱，不含連結、平台名與編號。
+- summary：${COURSE_SUMMARY_MAX} 字內，說明這門課教什麼；不含連結。
+- 沒有具體課程（只是工具、文章、新聞）就回傳空陣列。`;
+
+const URL_RE = /(?:https?:\/\/|www\.)\S+/gi;
+const cleanCourseText = (s) => dedupeRepeat(String(s ?? "").replace(URL_RE, "").replace(/\s+/g, " ").trim());
+const clipChars = (s, n) => { const a = [...s]; return a.length <= n ? s : a.slice(0, n - 1).join("") + "…"; };
+
+/** 拆課結果整理：去連結、課名與摘要截長、同名只留一筆、沒有課名的丟掉；解析不出來就是空陣列，不拋錯 */
+export function normalizeCourses(out) {
+  const seen = new Set(), list = [];
+  for (const c of Array.isArray(out?.courses) ? out.courses : []) {
+    const name = clipChars(cleanCourseText(c?.name), COURSE_NAME_MAX);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    list.push({ name, summary: clipChars(cleanCourseText(c?.summary), COURSE_SUMMARY_MAX) });
+    if (list.length >= COURSE_MAX) break;
+  }
+  return list;
+}
+
+const COURSE_MODE = { schema: COURSE_SCHEMA, sys: COURSE_SYS, prefix: "收藏內容：\n", parse: (o) => ({ courses: normalizeCourses(o) }) };
+
+/**
+ * 把資源清單類收藏的原文拆成一門一門的課：回傳 [{ name, summary }]（摘要 ≤30 字、不含連結）。
+ * 與摘要共用逾時（30 秒）與重試規則；單次呼叫。原文是空的就不呼叫，直接回空陣列。
+ */
+export async function extractCourses(env, raw_text, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const text = String(raw_text ?? "").trim();
+  if (!text) return [];
+  return (await withRetry(env, text.slice(0, 6000), null, COURSE_MODE, sleep)).courses;
+}
