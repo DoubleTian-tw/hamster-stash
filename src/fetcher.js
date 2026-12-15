@@ -1,10 +1,16 @@
 const UA_BROWSER = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1";
 const UA_BOT = "TelegramBot (like TwitterBot)";
+const WEB_BODY_LIMIT = 5000;
+export const WEB_DESCRIPTION_ONLY = "僅抓到網頁簡介，非全文\n";
+export const WEB_BODY_EXCERPT = "僅抓到網頁正文節錄，非全文\n";
+
+const decodeCodePoint = (entity, code) => code <= 0x10ffff ? String.fromCodePoint(code) : entity;
 
 export function decodeEntities(s) {
   return s
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d))
+    .replace(/&#x([0-9a-f]+);/gi, (entity, h) => decodeCodePoint(entity, parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (entity, d) => decodeCodePoint(entity, Number(d)))
+    .replace(/&nbsp;/g, " ")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&lt;/g, "<")
@@ -72,9 +78,25 @@ export function postAuthor(url, page = {}) {
   return author?.replace(/\s+/g, " ").trim().slice(0, 120) || null;
 }
 
-/** 抓 og:title / og:description。失敗回傳 { ok:false, reason }。 */
+/** 優先取文章或主內容區，沒有語意標籤時再取頁面內文。 */
+function extractBody(html) {
+  const visible = html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    .replace(/<(head|script|style|noscript|template|svg|nav|aside|footer|form)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, " ");
+  const main = /<article\b[^>]*>([\s\S]*?)<\/article\s*>/i.exec(visible)?.[1]
+    ?? /<main\b[^>]*>([\s\S]*?)<\/main\s*>/i.exec(visible)?.[1]
+    ?? /<body\b[^>]*>([\s\S]*)/i.exec(visible)?.[1]
+    ?? visible;
+  const blockTag = /^<\/?(?:address|article|blockquote|br|div|dl|dt|dd|h[1-6]|hr|li|main|ol|p|pre|section|table|td|th|tr|ul)\b/i;
+  const text = decodeEntities(main.replace(/<[!/a-z](?:[^<>"']|"[^"]*"|'[^']*')*>/gi, (tag) => blockTag.test(tag) ? " " : ""))
+    .replace(/\s+/g, " ").trim();
+  return /[\p{L}\p{N}]/u.test(text) ? text : "";
+}
+
+/** 社群取 og／meta，其餘公開 HTML 優先取正文。 */
 export async function fetchPage(url) {
-  const ua = isSocial(url) ? UA_BROWSER : UA_BOT;
+  const social = isSocial(url);
+  const ua = social ? UA_BROWSER : UA_BOT;
   try {
     const res = await fetch(url, {
       redirect: "follow",
@@ -82,11 +104,18 @@ export async function fetchPage(url) {
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) return { ok: false, reason: `對方網站回應 ${res.status}` };
+    const finalUrl = res.url || url;
+    const publicPage = !social && !isSocial(finalUrl);
+    const type = res.headers.get("content-type");
+    if (publicPage && type && !/^(text\/html|application\/xhtml\+xml)\b/i.test(type)) return { ok: false, reason: "對方網站未回傳 HTML 網頁" };
     const html = await res.text();
-    const title = meta(html, "og:title") || (/<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1] ?? null);
-    const description = meta(html, "og:description") || meta(html, "description");
-    if (!title && !description) return { ok: false, reason: "頁面沒有可讀取的標題或內文（可能需要登入）" };
-    return { ok: true, title: title && decodeEntities(title).trim(), description: description && description.trim(), author: meta(html, "author"), finalUrl: res.url || url };
+    const title = meta(html, "og:title") || decodeEntities(/<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1] ?? "");
+    const description = (meta(html, "og:description") || meta(html, "description"))?.trim() || null;
+    const visible = publicPage ? extractBody(html) : "";
+    const text = visible === title.replace(/\s+/g, " ").trim() ? "" : visible;
+    if (!description && !text && (publicPage || !title)) return { ok: false, reason: "頁面沒有可讀取的內文（可能需要登入）" };
+    const chars = Array.from(text.slice(0, WEB_BODY_LIMIT * 2 + 2));
+    return { ok: true, title: title.trim() || null, description, author: meta(html, "author"), body: chars.slice(0, WEB_BODY_LIMIT).join(""), bodyTruncated: chars.length > WEB_BODY_LIMIT, finalUrl };
   } catch (e) {
     return { ok: false, reason: e?.name === "TimeoutError" ? "抓取網頁逾時" : "無法連線到該網址" };
   }

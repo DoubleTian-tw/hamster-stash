@@ -230,7 +230,7 @@ const msg = {
   safe: { 已歸檔: "這筆已經歸檔了", 已取消: "這筆已取消收藏", 閱讀完畢: "這筆已經讀完了", 已放生: "這筆已經放生了" },
   noSupplementDone: "這筆已經歸檔了，不能再補內容。",
   noSupplement: "這筆目前不能補內容。",
-  archivedRemove: "已歸檔的項目請在 Notion 裡刪除。",
+  archivedRemove: (title) => `「${title}」已經歸檔了。想停止推播，請按下方的「🫳 放生」。請不要在 Notion 刪除，刪頁後還是會收到推播。`,
   alreadySaved: (status, link) => `這則已經收藏過了，目前狀態：${status}。\n🔗 ${link}`,
   failSummaryTail: (link) => `已先存成「未摘要」，內容沒有遺失。\n請「回覆」這則訊息貼上原文或傳截圖，也可以用 /save 內容 選這則收藏。${link ? `\n🔗 ${link}` : ""}`,
   fetchReason: (reason) => `原因：${reason}`,

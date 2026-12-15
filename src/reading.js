@@ -1,7 +1,7 @@
 import * as db from "./db.js";
 import { formatReading, clip, TG_LIMIT, noCmd, safeTitle, metaLine, DCODE, DFROM } from "./telegram.js";
 import { LEVEL_MEDIAN } from "./estimate.js";
-import { itemTitle, describeNotionError } from "./notion.js";
+import { itemTitle, describeNotionError, isUnavailableNotionPage } from "./notion.js";
 import { TAGS } from "./gemini.js";
 import { COPY, feedbackRead, feedbackRelease, feedbackSnooze, dayDone, dailyOpen, deepOpen } from "./copy.js";
 
@@ -311,7 +311,7 @@ async function markPushRow(d, cb, itemId, label) {
 
 const STALE = { [STATUS.READ]: M.stale[STATUS.READ], [STATUS.CANCELLED]: M.stale[STATUS.CANCELLED], [STATUS.RELEASED]: M.stale[STATUS.RELEASED] };
 
-/** 看完了／放生：先改 Notion，成功才改 D1；失敗維持待閱讀並提示重試 */
+/** 看完了／放生：先改 Notion，若頁面已無法更新則改走 D1。 */
 const FINISH = {
   rd: { status: STATUS.READ, event: EVENT.DONE, done: B.readDone, say: feedbackRead, fail: M.finishFail.rd, log: "mark_read_error" },
   rr: { status: STATUS.RELEASED, event: EVENT.RELEASED, done: B.releaseDone, say: feedbackRelease, fail: M.finishFail.rr, log: "release_error" },
@@ -323,17 +323,19 @@ async function finish(kind, item, src, cb, env, d) {
   // 舊版卡片的 callback 沒帶來源：由是否為該則目前的推播卡判斷
   const fromPush = src ? src === "d" : item.push_message_id === msgId;
   const source = fromPush ? SOURCE.DAILY : src === "p" ? SOURCE.DEEP : SOURCE.READ;
+  const fields = { status: f.status, read_at: f.status === STATUS.READ ? new Date().toISOString() : null, in_progress_at: null, push_message_id: null };
   try {
     if (item.notion_page_id) await d.setStatus(env, item.notion_page_id, f.status);
   } catch (e) {
-    console.error(JSON.stringify({ ev: f.log, status: e?.status ?? null }));
-    await d.tg.answerCallback(cb.id, M.notionNoUpdate);
-    return void (await d.tg.sendMessage(chat, f.fail));
+    if (!isUnavailableNotionPage(e)) {
+      console.error(JSON.stringify({ ev: f.log, status: e?.status ?? null }));
+      await d.tg.answerCallback(cb.id, M.notionNoUpdate);
+      return void (await d.tg.sendMessage(chat, f.fail));
+    }
+    Object.assign(fields, db.CLEAR_NOTION_LINK);
   }
-  // 看完或放生：一併清掉深讀「進行中」
-  const fields = { status: f.status, read_at: f.status === STATUS.READ ? new Date().toISOString() : null, in_progress_at: null };
-  if (item.push_message_id != null) fields.push_message_id = null;
-  await db.update(env.DB, item.id, fields);
+  const result = await db.update(env.DB, item.id, fields, { status: STATUS.DONE });
+  if (!result.meta.changes) return void (await d.tg.answerCallback(cb.id));
   await logEvent(env, item.id, f.event, source);
   const line = f.say(); // 放生：不二次確認、不惋惜
   if (fromPush) {
@@ -344,38 +346,49 @@ async function finish(kind, item, src, cb, env, d) {
   }
   await d.tg.answerCallback(cb.id);
   await d.tg.editText(chat, msgId, `${line}\n${safeTitle(item)}`).catch(() => {});
-  const links = doneButtons(item);
+  const links = doneButtons({ ...item, ...fields });
   if (links) await d.tg.editReplyMarkup(chat, msgId, links).catch(() => {});
 }
 
-/** 救回：已放生 → 已歸檔（先改 Notion，成功才改 D1） */
+/** 救回：已放生 → 已歸檔；頁面已無法更新時只救回 D1。 */
 async function revive(item, cb, env, d) {
   const chat = cb.message.chat.id;
   if (item.status !== STATUS.RELEASED) {
     const why = item.status === STATUS.DONE ? M.revivedAlready : STALE[item.status] || M.revivedCant;
     return void (await d.tg.answerCallback(cb.id, why));
   }
+  const fields = { status: STATUS.DONE, read_at: null };
   try {
     if (item.notion_page_id) await d.setStatus(env, item.notion_page_id, STATUS.DONE);
   } catch (e) {
-    console.error(JSON.stringify({ ev: "revive_error", status: e?.status ?? null }));
-    await d.tg.answerCallback(cb.id, M.notionNoUpdate);
-    return void (await d.tg.sendMessage(chat, M.reviveFail));
+    if (!isUnavailableNotionPage(e)) {
+      console.error(JSON.stringify({ ev: "revive_error", status: e?.status ?? null }));
+      await d.tg.answerCallback(cb.id, M.notionNoUpdate);
+      return void (await d.tg.sendMessage(chat, M.reviveFail));
+    }
+    Object.assign(fields, db.CLEAR_NOTION_LINK);
   }
-  await db.update(env.DB, item.id, { status: STATUS.DONE, read_at: null });
+  const result = await db.update(env.DB, item.id, fields, { status: STATUS.RELEASED });
+  if (!result.meta.changes) return void (await d.tg.answerCallback(cb.id));
   await logEvent(env, item.id, EVENT.REVIVED, SOURCE.READ);
   await d.tg.answerCallback(cb.id, M.revivedToast);
-  await d.tg.sendMessage(chat, M.revived(safeTitle(item)), doneButtons(item) ? { reply_markup: doneButtons(item) } : {});
+  const links = doneButtons({ ...item, ...fields });
+  await d.tg.sendMessage(chat, M.revived(safeTitle(item)), links ? { reply_markup: links } : {});
 }
 
 /** 時長寫回 Notion「消化方式」：資料庫有該 select 欄位且三級選項齊全才寫；任何失敗只記 log，不影響主流程（D1 為準） */
 export async function syncDepthToNotion(env, d, item, depth, supported) {
   if (!item.notion_page_id || !d.setDepth) return;
+  const ok = supported ?? (d.depthSupported ? await d.depthSupported(env).catch(() => false) : false);
+  if (!ok) return;
   try {
-    const ok = supported ?? (d.depthSupported ? await d.depthSupported(env) : false);
-    if (ok) await d.setDepth(env, item.notion_page_id, depth);
+    await d.setDepth(env, item.notion_page_id, depth);
   } catch (e) {
-    console.error(JSON.stringify({ ev: "notion_depth_error", status: e?.status ?? null }));
+    if (isUnavailableNotionPage(e)) {
+      await db.update(env.DB, item.id, db.CLEAR_NOTION_LINK, { notion_page_id: item.notion_page_id });
+    } else {
+      console.error(JSON.stringify({ ev: "notion_depth_error", status: e?.status ?? null }));
+    }
   }
 }
 
@@ -450,7 +463,7 @@ async function stageEdit(item, ctx, code, cb, env, d, chat, msgId) {
 
 /**
  * ev：儲存暫存的選擇。只送有變動的屬性；全部沒變 → 提示「沒有變更」回原卡片。
- * 重要度、分類：一次 PATCH Notion，成功才改 D1；失敗提示重試並保留面板（暫存選擇不動）。
+ * 重要度、分類：一次 PATCH Notion。頁面已無法更新時仍儲存到 D1；其他錯誤保留面板供重試。
  * 時長：改 D1，Notion 有「消化方式」欄位且已有 短讀／中讀／長讀 選項才同步。一次儲存只記一筆事件：有改重要度或分類記 edited，只改消化方式記 depth_changed。
  */
 async function saveEdit(item, ctx, code, cb, env, d, chat, msgId) {
@@ -459,27 +472,30 @@ async function saveEdit(item, ctx, code, cb, env, d, chat, msgId) {
   const diff = diffState(item, st);
   if (!Object.keys(diff).length) { await d.tg.answerCallback(cb.id, M.editNoChange); return closeEdit(item, ctx, cb, env, d, chat, msgId, true); }
   const selects = {};
+  const fields = {};
   for (const k of ["importance", "tag"]) if (diff[k]) selects[NOTION_EDIT_PROP[k]] = diff[k];
   if (Object.keys(selects).length && item.notion_page_id) {
     try {
       await d.setSelects(env, item.notion_page_id, selects);
     } catch (e) {
-      console.error(JSON.stringify({ ev: "edit_error", props: Object.keys(selects), status: e?.status ?? null }));
-      await d.tg.answerCallback(cb.id, M.notionNoUpdate);
-      return void (await d.tg.sendMessage(chat, M.editFail(e?.status ? `（${describeNotionError(e)}）` : "")));
+      if (!isUnavailableNotionPage(e)) {
+        console.error(JSON.stringify({ ev: "edit_error", props: Object.keys(selects), status: e?.status ?? null }));
+        await d.tg.answerCallback(cb.id, M.notionNoUpdate);
+        return void (await d.tg.sendMessage(chat, M.editFail(e?.status ? `（${describeNotionError(e)}）` : "")));
+      }
+      Object.assign(fields, db.CLEAR_NOTION_LINK);
     }
   }
-  const fields = {};
   if (diff.importance) Object.assign(fields, { importance: diff.importance, importance_reason: null }); // LLM 的理由是對它自己的建議說的，改了就不再顯示
   if (diff.tag) fields.selected_tag = diff.tag;
   // 手動指定等級：分鐘改為該級中位數，卡片上的數字與等級才對得上
   if (diff.depth) Object.assign(fields, { depth: diff.depth, est_minutes: LEVEL_MEDIAN[diff.depth], depth_rubric: db.DEPTH_RUBRIC, ...(diff.depth === DEPTH.SHORT ? { in_progress_at: null } : {}) });
   await db.update(env.DB, item.id, fields);
   await logEvent(env, item.id, diff.importance || diff.tag ? EVENT.EDITED : EVENT.DEPTH_CHANGED, EDIT_SOURCE[ctx] ?? SOURCE.READ);
+  if (diff.depth && fields.notion_page_id !== null) await syncDepthToNotion(env, d, item, diff.depth);
   const fresh = await db.getItem(env.DB, item.id);
   await d.tg.answerCallback(cb.id, M.editSaved);
   await d.tg.editText(chat, msgId, formatReading(fresh), cardKeyboard(fresh, ctx)).catch(() => {});
-  if (diff.depth) await syncDepthToNotion(env, d, fresh, diff.depth);
 }
 
 /** 處理 /read 導覽和其他導讀卡按鈕 */

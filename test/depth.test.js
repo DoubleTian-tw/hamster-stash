@@ -84,7 +84,7 @@ describe("Gemini：內容類型、重要度、時長覆寫", () => {
 describe("確認卡：預選、三選一時長、按「收下」才歸檔", () => {
   it("原文完整：分鐘由程式依類型＋字數算；標籤、重要度、時長都預選，卡片顯示分鐘與重要度理由", async () => {
     const raw = "字".repeat(2400); // 6 分鐘 → 中讀
-    const { db, d } = setup({ fetchPage: async () => ({ ok: true, title: "t", description: raw }), summarize: async () => R({ importance: "高", importance_reason: "對應求職面試準備" }) });
+    const { db, d } = setup({ fetchPage: async () => ({ ok: true, title: "t", body: raw }), summarize: async () => R({ importance: "高", importance_reason: "對應求職面試準備" }) });
     await send(db, d, msg("看這個 https://example.com/post"));
     const it = db.raw.prepare("SELECT * FROM items").get();
     expect(it).toMatchObject({ depth: "中讀", est_minutes: 6, importance: "高", importance_reason: "對應求職面試準備", content_type: "新聞資訊", depth_rubric: 3, selected_tag: "AI 新聞" });
@@ -577,6 +577,15 @@ describe("/sort all", () => {
     expect(row(f.db, id)).toMatchObject({ importance: "高", depth: "短讀" });
     expect(f.d.sent.at(-1).text).toContain("1 則沒能同步到 Notion");
   });
+  it("/sort all 更新已封存的 Notion 頁面失敗時保留分類並清除頁面連結", async () => {
+    const { db, d } = setup({
+      classifyDepth: async () => J({ importance: "高", level_override: "中讀" }),
+      setSelects: async () => { throw Object.assign(new Error("Cannot update an archived page."), { status: 400 }); },
+    });
+    const id = add(db, { depth: "快讀", rubric: 2, page: "p9", imp: "低" });
+    await send(db, d, msg("/sort all"));
+    expect(row(db, id)).toMatchObject({ importance: "高", depth: "中讀", notion_page_id: null, notion_url: null });
+  });
   it("新摘要寫入的項目已是目前準則版本，/sort all 不會重判", async () => {
     const { db, d } = setup({ summarize: async () => R({ importance: "高" }), classifyDepth: vi.fn(async () => J()) });
     await send(db, d, msg("看這個 https://example.com/z"));
@@ -671,6 +680,19 @@ describe("單篇編輯（暫存 → 💾 儲存）", () => {
     setSelects.mockImplementation(async () => {});
     await press(db, d, `ev:${id}:r:l13`);
     expect(row(db, id)).toMatchObject({ importance: "中", selected_tag: "課程學習", depth: "長讀" });
+  });
+  it.each(["分類與重要度", "時長"])("編輯%s遇到 Notion 404 時保留 D1 變更並清掉頁面連結", async (field) => {
+    const unavailable = vi.fn(async () => { throw Object.assign(new Error("Page not found"), { status: 404 }); });
+    const depthOnly = field === "時長";
+    const { db, d } = setup({ setSelects: unavailable, setDepth: unavailable, depthSupported: async () => true });
+    const id = add(db, { imp: "低", depth: "短讀", page: "pg-1" });
+    db.raw.prepare("UPDATE items SET notion_url=? WHERE id=?").run("https://www.notion.so/pg-1", id);
+    await press(db, d, `ev:${id}:r:${depthOnly ? "l20" : "s13"}`);
+    expect(unavailable).toHaveBeenCalledTimes(1);
+    expect(row(db, id)).toMatchObject({
+      importance: depthOnly ? "低" : "中", depth: depthOnly ? "長讀" : "短讀", notion_page_id: null, notion_url: null,
+    });
+    expect(d.edits.at(-1).kb.inline_keyboard.flat().some((b) => b.text === "在 Notion 開啟")).toBe(false);
   });
   it("全部沒變：提示「沒有變更」、回原卡片、不呼叫 Notion", async () => {
     const setSelects = vi.fn();

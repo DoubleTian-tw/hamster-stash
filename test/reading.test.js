@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { handleUpdate } from "../src/handler.js";
 import { runScheduled } from "../src/scheduled.js";
-import { syncFromNotion } from "../src/notion.js";
+import { setNotionStatus, syncFromNotion } from "../src/notion.js";
 import { formatReading } from "../src/telegram.js";
 import { buildDigest } from "../src/digest.js";
 import { formatPush } from "../src/reading.js";
@@ -158,6 +158,35 @@ describe("看完了", () => {
     d.setStatus = vi.fn(async () => {});
     await handleUpdate(cb(`rd:${id}:r`), ENV(db), d);
     expect(row(db, id).status).toBe("閱讀完畢");
+  });
+  it.each([
+    ["rd", 400, "validation_error", "Can't edit block that is archived.", "閱讀完畢", "done"],
+    ["rr", 404, "object_not_found", "Could not find page with ID.", "已放生", "released"],
+    ["rb", 400, "validation_error", "Cannot update a page that is in the trash.", "已歸檔", "revived"],
+  ])("%s 遇到 Notion %s 的失效頁面會改 D1 狀態並移除 Notion 連結", async (kind, httpStatus, code, message, status, event) => {
+    const { db, d } = setup();
+    const id = add(db, { status: kind === "rb" ? "已放生" : "已歸檔", page: "stale-page", prog: kind === "rb" ? null : "2026-01-01" });
+    db.raw.prepare("UPDATE items SET notion_url=? WHERE id=?").run("https://www.notion.so/stale-page", id);
+    const fetch = vi.fn(async () => Response.json({ code, message }, { status: httpStatus }));
+    vi.stubGlobal("fetch", fetch);
+    d.setStatus = setNotionStatus;
+    await handleUpdate(cb(`${kind}:${id}:r`), ENV(db), d);
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/v1/pages/stale-page"), expect.objectContaining({ method: "PATCH" }));
+    expect(row(db, id)).toMatchObject({ status, notion_page_id: null, notion_url: null, in_progress_at: null });
+    expect(events(db)).toMatchObject([{ item_id: id, type: event }]);
+    const markup = kind === "rb" ? d.sent.at(-1).extra.reply_markup : d.marks[0].k;
+    expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual(["原始貼文"]);
+    const synced = await dbm.applyNotionStates(db, new Map([["stale-page", "已歸檔"]]));
+    expect(synced.active).toBe(0);
+    expect(row(db, id).status).toBe(status);
+  });
+  it("Notion 400 若只是欄位驗證錯誤，保留 D1 與 Notion 連結以便重試", async () => {
+    const { db, d } = setup();
+    const id = add(db, { page: "page-1" });
+    d.setStatus = vi.fn(async () => { throw Object.assign(new Error("Invalid select property."), { status: 400 }); });
+    await handleUpdate(cb(`rd:${id}:r`), ENV(db), d);
+    expect(row(db, id)).toMatchObject({ status: "已歸檔", notion_page_id: "page-1" });
+    expect(events(db)).toHaveLength(0);
   });
   it("已取消的舊按鈕只回提示", async () => {
     const { db, d } = setup();

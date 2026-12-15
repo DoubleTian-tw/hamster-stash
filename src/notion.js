@@ -150,6 +150,15 @@ async function notionFail(env, res) {
   throw Object.assign(new Error(`notion ${res.status} ${detail}`), { status: res.status, code, apiMessage: message.slice(0, 200), props, detail });
 }
 
+/** 僅用於更新單一頁面的錯誤。400 也可能是欄位驗證失敗，須確認錯誤內容。 */
+export function isUnavailableNotionPage(error) {
+  if (error?.status === 404) return true;
+  if (error?.status && error.status !== 400) return false;
+  if (["archived", "in_trash", "object_not_found"].includes(error?.code)) return true;
+  const message = String(error?.apiMessage || error?.message || "").trim();
+  return /^(archived|in_trash)$|\b(?:archived (?:page|block)|(?:is|was|been) archived|in (?:the )?trash|trashed (?:page|block)|could not find (?:the )?page|page (?:was )?not found)\b/i.test(message);
+}
+
 /** 給 owner 看的錯誤說明：狀態碼、Notion code、message 前 N 字（不含 secret） */
 export function describeNotionError(e, max = 100) {
   if (!e?.status) return "";

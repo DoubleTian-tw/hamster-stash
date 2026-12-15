@@ -52,9 +52,12 @@ export async function setResult(db, id, r, rawText = null) {
   return !!result.meta?.changes;
 }
 
-export async function update(db, id, fields) {
+export const CLEAR_NOTION_LINK = { notion_page_id: null, notion_url: null };
+
+export async function update(db, id, fields, expected = {}) {
   const keys = Object.keys(fields);
-  await db.prepare(`UPDATE items SET ${keys.map((k) => k + "=?").join(",")} WHERE id=?`).bind(...keys.map((k) => fields[k]), id).run();
+  const match = Object.keys(expected).map((k) => ` AND ${k} IS ?`).join("");
+  return db.prepare(`UPDATE items SET ${keys.map((k) => k + "=?").join(",")} WHERE id=?${match}`).bind(...Object.values(fields), id, ...Object.values(expected)).run();
 }
 
 /** 只修改仍有效的待確認卡，避免歸檔期間改動預選值或重新綁定卡片 */
@@ -260,7 +263,8 @@ export async function applyNotionStates(db, notionStates, { now = new Date().toI
   for (const r of rows) {
     const ns = valid.get(normId(r.notion_page_id));
     if (!ns || ns === r.status) continue;
-    await update(db, r.id, { status: ns, read_at: ns === STATUS.READ ? now : null, ...(ns === STATUS.DONE ? {} : { in_progress_at: null }) });
+    const result = await update(db, r.id, { status: ns, read_at: ns === STATUS.READ ? now : null, ...(ns === STATUS.DONE ? {} : { in_progress_at: null }) }, { status: r.status, notion_page_id: r.notion_page_id });
+    if (!result.meta.changes) continue;
     if (r.status === STATUS.CANCELLED) { out.restored++; continue; }
     const type = ns === STATUS.READ ? EVENT.DONE : ns === STATUS.RELEASED ? EVENT.RELEASED : EVENT.REVIVED;
     out[ns === STATUS.READ ? "read" : ns === STATUS.RELEASED ? "released" : "unread"]++;

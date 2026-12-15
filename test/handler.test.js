@@ -1,11 +1,14 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { handleUpdate } from "../src/handler.js";
+import { fetchPage } from "../src/fetcher.js";
 import { makeDb, makeDeps, ENV, msg, R, spyEdit } from "./helpers.js";
 import { GeminiError } from "../src/gemini.js";
 
 const cb = (data, mid = 101) => ({ callback_query: { id: "c", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 } } } });
 const rows = (db) => db.raw.prepare("SELECT * FROM items ORDER BY id").all();
 const send = (db, d, u) => handleUpdate(u, ENV(db), d);
+const htmlResponse = (html) => new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+afterEach(() => vi.unstubAllGlobals());
 
 describe("連結收藏", () => {
   it("忽略非授權使用者（不回覆）", async () => {
@@ -46,6 +49,38 @@ describe("連結收藏", () => {
     expect(d.sent[0].text).toContain("📌 主題：結論\n作者／帳號：某人 (@x)");
     await send(db, d, cb("pc:1"));
     expect(d.sent.at(-1).text).toContain("📌 主題：結論\n作者／帳號：某人 (@x)");
+  });
+
+  it("公開長文擷取前 5000 字正文，略過 HTML、導覽與 og 簡介，再用正文估時", async () => {
+    const body = "正文 & 測試".padEnd(5000, "字");
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(`<!doctype html><html>
+      <head><meta property="og:description" content="簡短簡介"><style>不要擷取樣式</style></head>
+      <body><nav>不要擷取導覽</nav><main><article><script>不要擷取腳本</script>
+      <p>${body.replace("&", "&amp;")}超出字數上限</p></article></main></body></html>`)));
+    const db = makeDb(), summarize = vi.fn(async () => R());
+    const d = makeDeps({ fetchPage, summarize });
+    await send(db, d, msg("https://example.com/long-post"));
+    const text = summarize.mock.calls[0][1];
+    expect(text).toBe(`僅抓到網頁正文節錄，非全文\n${body}`);
+    expect(rows(db)[0]).toMatchObject({ raw_text: text, depth: "中讀", est_minutes: 12, is_truncated: 1 });
+  });
+
+  it("只有 og 簡介時標記來源，Gemini 省略時長時初次摘要與重試都維持中讀", async () => {
+    const fetch = vi.fn(async () => htmlResponse(`<html><head><title>文章標題</title>
+      <meta property="og:description" content="這是一段文章簡介。"></head>
+      <body><main><h1>文章標題</h1><script>只有程式碼</script><p>&nbsp;</p></main></body></html>`));
+    vi.stubGlobal("fetch", fetch);
+    const db = makeDb(), summarize = vi.fn(async () => R());
+    summarize.mockRejectedValueOnce(new GeminiError("http", 503));
+    const d = makeDeps({ fetchPage, summarize });
+    await send(db, d, msg("https://example.com/description-only"));
+    const text = "僅抓到網頁簡介，非全文\n標題：文章標題\n這是一段文章簡介。";
+    expect(summarize.mock.calls[0][1]).toBe(text);
+    expect(rows(db)[0]).toMatchObject({ status: "未摘要", raw_text: text });
+    await send(db, d, cb("rs:1"));
+    expect(summarize.mock.calls[1][1]).toBe(text);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(rows(db)[0]).toMatchObject({ status: "待確認", depth: "中讀", est_minutes: 10 });
   });
 
   it("截斷警示由程式加在最前面；needsScreenshot 用新提示文案", async () => {
@@ -388,7 +423,7 @@ describe("事件紀錄（收藏流程）", () => {
     await send(db, d, msg("https://example.com/a"));
     expect(evs(db).filter((e) => e.type === "saved")).toHaveLength(2);
   });
-  it("已放生的項目不能再走確認卡、/remove 指向 Notion", async () => {
+  it("已放生的項目不能再走確認卡，舊移除按鈕提示已放生", async () => {
     const db = makeDb(), d = makeDeps(); d.answers = []; d.tg.answerCallback = async (_i, t) => d.answers.push(t);
     await send(db, d, msg("https://example.com/a"));
     const mid = rows(db)[0].bot_message_id;
@@ -396,6 +431,6 @@ describe("事件紀錄（收藏流程）", () => {
     await send(db, d, cb("p:1:高", mid));
     expect(d.answers.at(-1)).toBe("這筆已經放生了");
     await send(db, d, cb("rm:1", mid));
-    expect(d.sent.at(-1).text).toContain("Notion");
+    expect(d.answers.at(-1)).toBe("這筆已經放生了");
   });
 });

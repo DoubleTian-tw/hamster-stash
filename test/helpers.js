@@ -55,7 +55,7 @@ export function makeDeps(over = {}) {
       answerCallback: async () => ({}),
       downloadPhoto: async () => ({ base64: "AAAA", mimeType: "image/jpeg" }),
     },
-    fetchPage: async () => ({ ok: true, title: "標題", description: "內文", finalUrl: "x" }),
+    fetchPage: async () => ({ ok: true, title: "標題", description: "內文", body: "內文", finalUrl: "x" }),
     summarize: async () => R(),
     setStatus: async () => ({}),
     archive: async () => ({ id: "11111111-2222", url: "https://www.notion.so/page-abc" }),

@@ -1,4 +1,5 @@
 import { DEPTH } from "./db.js";
+import { WEB_DESCRIPTION_ONLY, WEB_BODY_EXCERPT } from "./fetcher.js";
 
 /** 內容類型（LLM 判斷）。分鐘換算依類型而不同，見 estimateMinutes */
 export const CONTENT_TYPES = ["新聞資訊", "資源清單", "工具教學", "工具介紹", "概念課程", "觀點心得"];
@@ -37,7 +38,8 @@ const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0)
  * 工具介紹（只要跟 AI 討論了解）不算動手時間，所以只有「工具教學」才加 hands_on。
  */
 export function estimateMinutes({ content_type, raw_text, hands_on_minutes }) {
-  const read = readingMinutes(raw_text);
+  const text = String(raw_text ?? "");
+  const read = readingMinutes(text.startsWith(WEB_BODY_EXCERPT) ? text.slice(WEB_BODY_EXCERPT.length) : text);
   switch (content_type) {
     case "資源清單": return RESOURCE_LIST_MINUTES;
     case "工具教學": return read + num(hands_on_minutes);
@@ -53,8 +55,16 @@ export function estimateMinutes({ content_type, raw_text, hands_on_minutes }) {
  *   （4.9 顯示「約 4 分鐘」、15.1 顯示「約 16 分鐘」），卡片上的數字與等級才不會互相矛盾
  */
 export function estimateItem({ content_type, raw_text, hands_on_minutes, level_override } = {}) {
-  if (content_type !== "資源清單" && LEVEL_MEDIAN[level_override]) return { est_minutes: LEVEL_MEDIAN[level_override], depth: level_override };
-  const exact = estimateMinutes({ content_type, raw_text, hands_on_minutes });
+  const text = String(raw_text ?? "");
+  const resourceList = content_type === "資源清單";
+  const descriptionOnly = text.startsWith(WEB_DESCRIPTION_ONLY);
+  const override = Object.hasOwn(LEVEL_MEDIAN, level_override) ? level_override : null;
+  if (!resourceList && (override || descriptionOnly)) {
+    const depth = override ?? DEPTH.MID;
+    return { est_minutes: LEVEL_MEDIAN[depth], depth };
+  }
+  const measured = estimateMinutes({ content_type, raw_text, hands_on_minutes });
+  const exact = !resourceList && text.startsWith(WEB_BODY_EXCERPT) ? Math.max(SHORT_MAX, measured) : measured;
   const depth = levelOfMinutes(exact);
   let m = Math.max(1, Math.round(exact));
   if (depth === DEPTH.SHORT) m = Math.min(m, SHORT_MAX - 1);

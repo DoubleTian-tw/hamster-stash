@@ -7,7 +7,7 @@
 |---|---|---|---|
 | `未摘要` | `STATUS.UNSUMMARIZED` | 不寫入 | 剛建立、抓取失敗或 Gemini 失敗 |
 | `待確認` | `STATUS.PENDING` | 不寫入 | 摘要完成，可確認選項或取消，符合條件時由每日排程歸檔 |
-| `已歸檔` | `STATUS.DONE` | `已歸檔` | 已寫入 Notion，等同「待閱讀」 |
+| `已歸檔` | `STATUS.DONE` | `已歸檔` | 收藏歸檔或救回，等同「待閱讀」 |
 | `閱讀完畢` | `STATUS.READ` | `閱讀完畢` | 已讀完，不再進入每日推播與 `/read` |
 | `已放生` | `STATUS.RELEASED` | `放生` | 從已歸檔放生（不想讀了），不再進入每日推播與 `/read`；可從 `/read` 救回 |
 | `已取消` | `STATUS.CANCELLED` | 不寫入 | 歸檔前點不收藏；重傳同連結會重置原紀錄 |
@@ -42,7 +42,7 @@
 | `platform` | TEXT | | `Threads`／`IG`／`FB`／`其他` |
 | `title` | TEXT | | Gemini 產生的 20–30 字標題 |
 | `author` | TEXT | 可為 NULL | 可辨識的原作者或帳號，確認卡在標題下方顯示（`0011`） |
-| `raw_text` | TEXT | | 抓到的原文與補充文字 |
+| `raw_text` | TEXT | | 抓到的原文與補充文字。只有網頁簡介或正文節錄時，開頭會標記內容不完整 |
 | `summary` | TEXT | | 舊版摘要相容欄；新版寫入同 `one_liner` |
 | `one_liner` | TEXT | | 40 字內一句話摘要 |
 | `key_points` | TEXT | | JSON 陣列（3–5 條重點） |
@@ -54,8 +54,8 @@
 | `importance` | TEXT | | 重要度（`高`／`中`／`低`）；摘要時預選 LLM 建議，`/sort` 會重判 |
 | `status` | TEXT | NOT NULL DEFAULT `'未摘要'` | 收藏狀態（見 1.1） |
 | `awaiting_screenshot` | INTEGER | NOT NULL DEFAULT 0 | 是否建議補截圖（對應 `needsScreenshot`） |
-| `notion_page_id` | TEXT | | 對應的 Notion 頁面 ID |
-| `notion_url` | TEXT | | Notion 頁面開啟網址 |
+| `notion_page_id` | TEXT | | 對應的 Notion 頁面 ID。更新頁面時若確認頁面已無法存取，清為 NULL |
+| `notion_url` | TEXT | | Notion 頁面開啟網址。與 `notion_page_id` 一併清除 |
 | `last_pushed_at` | TEXT | | 最近一次每日推播或「下次再說」的 ISO 時間（排序用） |
 | `read_at` | TEXT | | 標記閱讀完畢的 ISO 時間（放生或回到已歸檔時清空） |
 | `push_message_id` | INTEGER | | 所屬的最新一張每日推播卡 Telegram message ID（一張卡對應最多 3 則；新推播前全部清空，按過按鈕的該則也清空） |
@@ -131,8 +131,8 @@
 | `標題` | title | `itemTitle(item)` | 上限 100 字 |
 | `連結` | url | `items.url` | 有值才寫入 |
 | `摘要` | rich_text | `one_liner \|\| summary` | 上限 2000 字 |
-| `標籤` | select | `selected_tag` | 5 類固定選項；單篇編輯儲存時與重要度一次 PATCH，成功才改 D1 |
-| `重要度` | select | `importance` | `高`／`中`／`低`；單篇編輯儲存時與標籤一次 PATCH，成功才改 D1 |
+| `標籤` | select | `selected_tag` | 5 類固定選項；單篇編輯儲存時與重要度一次 PATCH。更新成功或頁面已無法存取時改 D1 |
+| `重要度` | select | `importance` | `高`／`中`／`低`；單篇編輯儲存時與標籤一次 PATCH。更新成功或頁面已無法存取時改 D1 |
 | `狀態` | select | `已歸檔`／`閱讀完畢`／`放生` | 歸檔寫 `已歸檔`；點「看完了」PATCH 為 `閱讀完畢`；點「放生」PATCH 為 `放生`；救回 PATCH 回 `已歸檔`。「放生」選項於第一次寫入時由 Notion 自動新增（需 Integration 有資料庫寫入權限，否則請手動新增此選項） |
 | `日期` | date | 歸檔當天 | `Asia/Taipei`（`YYYY-MM-DD`） |
 | `平台` | select | `platform` | `Threads`／`IG`／`FB`／`其他` |
@@ -150,9 +150,10 @@
 
 - **D1 → Notion（即時寫入）**：
   - 歸檔成功才回寫 D1 `status = 已歸檔`、`notion_page_id`、`notion_url`。
-  - 點「✅ 看完了」先 PATCH Notion 為 `閱讀完畢`，成功才更新 D1 `status = 閱讀完畢` 與 `read_at`。
-  - 點「🫳 放生」先 PATCH Notion 為 `放生`，成功才更新 D1 `status = 已放生`（`read_at` 清空）。
-  - `/read` 救回先 PATCH Notion 為 `已歸檔`，成功才更新 D1 `status = 已歸檔`。
+  - 點「✅ 看完了」先 PATCH Notion 為 `閱讀完畢`，成功或頁面已無法存取時更新 D1 `status = 閱讀完畢` 與 `read_at`。
+  - 點「🫳 放生」先 PATCH Notion 為 `放生`，成功或頁面已無法存取時更新 D1 `status = 已放生`（`read_at` 清空）。
+  - `/read` 救回先 PATCH Notion 為 `已歸檔`，成功或頁面已無法存取時更新 D1 `status = 已歸檔`。
+  - 單頁 PATCH 回傳 404 或明確指出頁面已封存、進入垃圾桶或不存在時，D1 完成狀態或欄位更新，並清除 `notion_page_id` 與 `notion_url`。之後該項目只使用 D1。
 - **Notion → D1（單向狀態同步，`syncFromNotion`）**：
   - 僅同步 `status` 欄位；分別以 `select equals` 分頁查詢 `已歸檔`、`閱讀完畢` 與 `放生`（`放生` 查詢回 400 時視為 0 筆，因選項可能尚未建立）。
   - 比對鍵：`notion_page_id` 與 Notion 頁面 ID 一律去連字號轉小寫比對。

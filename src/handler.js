@@ -1,13 +1,13 @@
-import { extractUrls, normalizeUrl, platformOf, postAuthor, fetchPage } from "./fetcher.js";
+import { extractUrls, normalizeUrl, platformOf, postAuthor, fetchPage, WEB_DESCRIPTION_ONLY, WEB_BODY_EXCERPT } from "./fetcher.js";
 import { summarize, classifyDepth, extractCourses, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, DFROM, formatSummary, metaLine, timeText, pendingMenu, pendingMenuText, linkOf, linkText, clip, safeTitle } from "./telegram.js";
 import { estimateItem, LEVEL_MEDIAN } from "./estimate.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
 import { COPY, confirmOpen, processing } from "./copy.js";
-import { setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects, notionCheck } from "./notion.js";
+import { setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects, isUnavailableNotionPage, notionCheck } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
-import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent } from "./reading.js";
+import { handleReadingCallback, handleReadCommand, safeSync, logEvent } from "./reading.js";
 import { handleLearnCallback, handleLearnReply, showLearn, LEARN_KINDS } from "./learn.js";
 import { archive } from "./archive.js";
 export { notionUrlOf } from "./reading.js";
@@ -25,7 +25,6 @@ const CLEAR = { inline_keyboard: [] };
 const MOVED = M.moved;
 const SAFE = M.safe;
 const NO_SUPPLEMENT_DONE = M.noSupplementDone;
-const ARCHIVED_REMOVE = M.archivedRemove;
 
 const tpe = (iso) => new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
 
@@ -65,7 +64,10 @@ async function deliver(d, chat, ph, text, extra = {}) {
 async function present(env, d, item, r, ph, rawText = null) {
   // 時長由程式依「內容類型＋原文字數」換算；原文被截斷時 LLM 會給 level_override。標籤、重要度、時長都預選 LLM 的建議
   const cur = await db.getItem(env.DB, item.id);
-  const est = estimateItem({ content_type: r.content_type, hands_on_minutes: r.hands_on_minutes, level_override: r.level_override, raw_text: rawText ?? cur?.raw_text ?? item.raw_text });
+  const raw_text = rawText ?? cur?.raw_text ?? item.raw_text ?? "";
+  const est = estimateItem({ ...r, raw_text });
+  const incomplete = raw_text.startsWith(WEB_DESCRIPTION_ONLY) || raw_text.startsWith(WEB_BODY_EXCERPT);
+  if (incomplete) r = { ...r, is_truncated: true };
   if (!(await db.setResult(env.DB, item.id, { ...r, ...est }, rawText))) {
     return void (await deliver(d, item.chat_id, ph, M.noSupplement));
   }
@@ -95,8 +97,14 @@ async function fetchContent(env, d, item, url, ref) {
   const page = await d.fetchPage(url);
   const parts = [];
   if (page?.ok) {
-    if (item.platform === "其他" && page.title) parts.push(`標題：${page.title}`);
-    if (page.description) parts.push(page.description);
+    const publicPage = item.platform === "其他" && platformOf(page.finalUrl) === "其他";
+    if (publicPage) {
+      if (!page.body && page.description) parts.push(WEB_DESCRIPTION_ONLY.trimEnd());
+      if (page.bodyTruncated) parts.push(WEB_BODY_EXCERPT.trimEnd());
+      if (page.title) parts.push(`標題：${page.title}`);
+    }
+    const text = publicPage && page.body ? page.body : page.description;
+    if (text) parts.push(text);
   }
   if (ref) parts.push(ref);
   const content = parts.join("\n");
@@ -329,7 +337,11 @@ async function sortDepth(env, d, chat, all) {
       if (Object.keys(selects).length && item.notion_page_id && d.setSelects) {
         try { await d.setSelects(env, item.notion_page_id, selects); } catch (e) {
           notionFail++;
-          console.error(JSON.stringify({ ev: "sort_notion_error", props: Object.keys(selects), status: e?.status ?? null }));
+          if (isUnavailableNotionPage(e)) {
+            await db.update(env.DB, item.id, db.CLEAR_NOTION_LINK, { notion_page_id: item.notion_page_id });
+          } else {
+            console.error(JSON.stringify({ ev: "sort_notion_error", props: Object.keys(selects), status: e?.status ?? null }));
+          }
         }
       }
     } catch (e) {
@@ -372,11 +384,13 @@ async function handleRemoveCallback(kind, id, origin, cb, env, d) {
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
   const item = await db.getItem(env.DB, Number(id));
   if (!item || !chat) return void (await d.tg.answerCallback(cb.id, M.notFoundThis));
-  if ([db.STATUS.DONE, db.STATUS.READ, db.STATUS.RELEASED].includes(item.status)) {
+  if (item.status === db.STATUS.DONE) {
     await d.tg.answerCallback(cb.id);
-    const kb = doneButtons(item);
-    return void (await d.tg.sendMessage(chat, ARCHIVED_REMOVE, kb ? { reply_markup: { inline_keyboard: [kb.inline_keyboard[0].filter((b) => b.text === B.notion)].filter((r) => r.length) } } : {}));
+    return void (await d.tg.sendMessage(chat, M.archivedRemove(safeTitle(item)), {
+      reply_markup: { inline_keyboard: [[{ text: B.release, callback_data: `rr:${item.id}:r` }]] },
+    }));
   }
+  if ([db.STATUS.READ, db.STATUS.RELEASED].includes(item.status)) return void (await d.tg.answerCallback(cb.id, SAFE[item.status]));
   if (item.status === db.STATUS.CANCELLED) return void (await d.tg.answerCallback(cb.id, M.alreadyCancelled));
   if (db.isArchiving(item)) return void (await d.tg.answerCallback(cb.id, M.archiving));
   await d.tg.answerCallback(cb.id);

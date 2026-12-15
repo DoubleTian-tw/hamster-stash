@@ -62,16 +62,18 @@ describe("不收藏", () => {
     await send(db, d, msg("/pending"));
     expect(d.sent.at(-1).text).toBe(COPY.persona.pendingEmpty); // /pending 不顯示已取消
   });
-  it("已歸檔拒絕移除，並附在 Notion 開啟按鈕", async () => {
+  it("已歸檔的舊移除按鈕提供該項目的放生動作", async () => {
     const db = makeDb(), d = makeDeps();
     await archived(db, d);
     await send(db, d, cb("rm:1", 800));
     const m = d.sent.at(-1);
-    expect(m.text).toContain("請在 Notion 裡刪除");
-    expect(m.extra.reply_markup.inline_keyboard[0][0]).toEqual({ text: "在 Notion 開啟", url: "https://www.notion.so/page-abc" });
+    expect(m.text).toContain("請不要在 Notion 刪除");
+    expect(m.extra.reply_markup.inline_keyboard.flat()).toEqual([{ text: "🫳 放生", callback_data: "rr:1:r" }]);
     expect(rows(db)[0].status).toBe("已歸檔");
     await send(db, d, cb("rmy:1", 801));
     expect(rows(db)[0].status).toBe("已歸檔");
+    await send(db, d, cb(m.extra.reply_markup.inline_keyboard[0][0].callback_data, m.message_id));
+    expect(rows(db)[0].status).toBe("已放生");
   });
   it("已取消不擋重複連結：可重新收藏（重用原紀錄）；舊按鈕安全", async () => {
     const db = makeDb(), d = makeDeps();
