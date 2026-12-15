@@ -83,17 +83,18 @@ function editText(item, st) {
 
 /**
  * 導讀卡：看完了／放生／下次再說＋連結列。
- * ctx：r＝/read 展開（下次再說回清單；中讀、長讀項目多一顆「設為進行中」）、p＝深讀時段展開（下次再說保留進行中）
+ * ctx：r 開頭為 /read（保留來源清單，中讀、長讀可設進行中），p 為深讀時段
  */
 export function readingKeyboard(item, ctx = "r") {
+  const readContext = ctx.startsWith("r") && ctx !== "r" ? `:${ctx}` : "";
   const rows = [[
     { text: B.read, callback_data: `rd:${item.id}:${ctx}` },
     { text: B.release, callback_data: `rr:${item.id}:${ctx}` },
-    { text: B.snooze, callback_data: ctx === "p" ? `sd:${item.id}` : `sb:${item.importance}:${item.id}` },
+    { text: B.snooze, callback_data: ctx === "p" ? `sd:${item.id}` : `sb:${item.importance}:${item.id}${readContext}` },
   ]];
-  if (ctx === "r") {
+  if (ctx.startsWith("r")) {
     const row = [];
-    if (db.isDeepForm(db.depthOf(item)) && !item.in_progress_at) row.push({ text: B.setInProgress, callback_data: `ip:${item.id}` });
+    if (db.isDeepForm(db.depthOf(item)) && !item.in_progress_at) row.push({ text: B.setInProgress, callback_data: `ip:${item.id}${readContext}` });
     row.push(editButton(item, ctx), ...pickRow(item));
     rows.push(row);
   } else if (ctx === "p") rows.push([editButton(item, ctx), ...pickRow(item)]);
@@ -144,9 +145,9 @@ export async function safeSync(env, d) {
   }
 }
 
-/** /read 展開一則導讀卡（不改資料） */
-export async function sendReadingCard(env, d, chat, item, ctx = "r") {
-  await d.tg.sendMessage(chat, formatReading(item), { reply_markup: readingKeyboard(item, ctx) });
+/** 展開一則導讀卡（不改資料） */
+export async function sendReadingCard(env, d, chat, item, ctx = "r", msgId = null) {
+  await putList(d, chat, msgId, formatReading(item), readingKeyboard(item, ctx));
 }
 
 /** 深讀時段訊息：上次挑的（進行中）在上，下面分「⏱ 中讀」「📖 長讀」兩區候選（各最多 5 則），最後是「📚 學習中」的課（按過「開始學」，最多 5 門，不算進「進行中上限 2」）；每則一顆標題按鈕 */
@@ -192,26 +193,42 @@ export async function pushDaily(env, d) {
   }
 }
 
-/** /read：先選 ⚡短讀／⏱中讀／📖長讀／🫳已放生 */
+/** /read：同步後顯示時長與快捷入口 */
 export async function handleReadCommand(env, d, chat) {
   await safeSync(env, d);
-  const [short, mid, long, released, unclassified] = await Promise.all([...db.DEPTHS.map((l) => db.countUnreadByDepth(env.DB, l)), db.countByStatus(env.DB, STATUS.RELEASED), db.countUnclassified(env.DB)]);
+  await showReadMenu(env, d, chat);
+}
+
+async function showReadMenu(env, d, chat, msgId = null) {
+  const [short, mid, long, released, unclassified, inProgress] = await Promise.all([...db.DEPTHS.map((l) => db.countUnreadByDepth(env.DB, l)), db.countByStatus(env.DB, STATUS.RELEASED), db.countUnclassified(env.DB), db.countInProgress(env.DB)]);
   const note = unclassified ? `\n${M.readUnclassified(unclassified)}` : "";
-  if (!short && !mid && !long && !released) return void (await d.tg.sendMessage(chat, COPY.persona.readEmpty + note));
   const total = short + mid + long;
-  await d.tg.sendMessage(chat, (total ? COPY.persona.readOpen : `${COPY.persona.readEmpty}\n${M.readOnlyReleased}`) + note, {
-    reply_markup: { inline_keyboard: [[{ text: B.short(short), callback_data: "rt:s" }, { text: B.mid(mid), callback_data: "rt:m" }, { text: B.long(long), callback_data: "rt:l" }], [{ text: B.released(released), callback_data: "rx" }]] },
-  });
+  if (!total && !released && !inProgress) return putList(d, chat, msgId, COPY.persona.readEmpty + note);
+  const rows = [
+    [{ text: B.short(short), callback_data: "rt:s" }, { text: B.mid(mid), callback_data: "rt:m" }, { text: B.long(long), callback_data: "rt:l" }],
+    [{ text: B.released(released), callback_data: "rx" }],
+  ];
+  if (inProgress) rows.unshift([{ text: B.continueReading(inProgress), callback_data: "ri" }]);
+  const text = total || inProgress ? COPY.persona.readOpen : `${COPY.persona.readEmpty}\n${M.readOnlyReleased}`;
+  await putList(d, chat, msgId, text + note, { inline_keyboard: rows });
+}
+
+const readBack = (cb) => [{ text: B.readBack, callback_data: cb }];
+
+async function showInProgress(env, d, chat, msgId) {
+  const rows = await db.listInProgress(env.DB);
+  const text = rows.length ? [M.readProgressHead, ...rows.map((r, i) => `${i + 1}. ${safeTitle(r)}`)].join("\n") : M.readProgressNone;
+  const kb = rows.map((r) => [{ text: itemTitle(r).slice(0, 20), callback_data: `rv:${r.id}:ri` }]);
+  await putList(d, chat, msgId, clip(text), { inline_keyboard: [...kb, readBack("rt")] });
 }
 
 /** 選定短讀／中讀／長讀後，再選重要度 */
-async function showDepthLevels(env, d, chat, depth) {
+async function showDepthLevels(env, d, chat, depth, msgId) {
   const c = await db.countUnreadByImportance(env.DB, depth);
   const total = LEVELS.reduce((s, l) => s + c[l], 0);
-  if (!total) return void (await d.tg.sendMessage(chat, `${COPY.persona.readEmpty}`));
-  await d.tg.sendMessage(chat, M.readLevelAsk(db.depthLabel(depth), total), {
-    reply_markup: { inline_keyboard: [LEVELS.map((l) => ({ text: B.level(l, c[l]), callback_data: `rl:${DCODE[depth]}:${l}` }))] },
-  });
+  const label = db.depthLabel(depth);
+  const rows = total ? [LEVELS.map((l) => ({ text: B.level(l, c[l]), callback_data: `rl:${DCODE[depth]}:${l}` }))] : [];
+  await putList(d, chat, msgId, total ? M.readLevelAsk(label, total) : M.readNoneDepth(label), { inline_keyboard: [...rows, readBack("rt")] });
 }
 
 export const PAGE_SIZE = 5;
@@ -227,36 +244,50 @@ function pager(page, total, cbOf) {
 
 /** 送出或（帶 msgId 時）原地更新一則清單訊息 */
 async function putList(d, chat, msgId, text, markup) {
-  if (msgId) return void (await d.tg.editText(chat, msgId, text, markup).catch(() => {}));
-  await d.tg.sendMessage(chat, text, { reply_markup: markup });
+  if (msgId) {
+    try {
+      await d.tg.editText(chat, msgId, text, markup);
+      return;
+    } catch { /* 編輯失敗時另送一則，保留可操作的按鈕 */ }
+  }
+  await d.tg.sendMessage(chat, text, markup ? { reply_markup: markup } : undefined);
 }
 
-/** 短讀／中讀／長讀＋重要度的清單：每頁 5 筆（收藏最早的在前），翻頁原地更新 */
+/** 導讀卡來源：r＋時長代碼＋重要度序號＋小數點分隔的頁碼，ri 是進行中清單 */
+const listContext = (depth, level, page) => `r${DCODE[depth]}${LEVELS.indexOf(level)}.${page}`;
+const parseListContext = (ctx) => /^r([sml])([0-2])\.(\d+)$/.exec(ctx || "");
+
+/** 短讀／中讀／長讀＋重要度的清單：每頁 5 筆，進行中置頂 */
 async function showLevel(env, d, chat, depth, level, page = 0, msgId = null) {
   const total = (await db.countUnreadByImportance(env.DB, depth))[level];
-  if (!total) return void (await putList(d, chat, msgId, COPY.persona.readEmpty, { inline_keyboard: [] }));
+  const label = db.depthLabel(depth);
+  const back = readBack(`rt:${DCODE[depth]}`);
+  if (!total) return putList(d, chat, msgId, M.readLevelNone(label, level), { inline_keyboard: [back] });
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  page = Math.min(Math.max(0, page), pages - 1);
+  page = Math.min(Math.max(0, Math.trunc(page)), pages - 1);
   const rows = await db.listUnreadByImportance(env.DB, level, PAGE_SIZE, depth, page * PAGE_SIZE);
   const pg = pager(page, total, (n) => `rp:${DCODE[depth]}:${level}:${n}`);
   const mark = (r) => (r.in_progress_at ? "🚧 " : "");
-  const text = clip(`${M.readLevelHead(db.depthLabel(depth), level)}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${mark(r)}${safeTitle(r)}`).join("\n") + `\n\n${pg.line}`);
-  const kb = rows.map((r) => [{ text: itemTitle(r).slice(0, 20), callback_data: `rv:${r.id}` }]);
+  const text = clip(`${M.readLevelHead(label, level)}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${mark(r)}${safeTitle(r)}`).join("\n") + `\n\n${pg.line}`);
+  const kb = rows.map((r) => [{ text: `${mark(r)}${itemTitle(r)}`.slice(0, 20), callback_data: `rv:${r.id}:${listContext(depth, level, page)}` }]);
   if (pg.nav.length) kb.push(pg.nav);
+  kb.push(back);
   await putList(d, chat, msgId, text, { inline_keyboard: kb });
 }
 
 /** 已放生清單：每頁 5 筆（最近放生的在前），點一下救回 */
 async function showReleased(env, d, chat, page = 0, msgId = null) {
   const total = await db.countByStatus(env.DB, STATUS.RELEASED);
-  if (!total) return void (await putList(d, chat, msgId, COPY.persona.readEmpty, { inline_keyboard: [] }));
+  const back = readBack("rt");
+  if (!total) return putList(d, chat, msgId, M.releasedNone, { inline_keyboard: [back] });
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  page = Math.min(Math.max(0, page), pages - 1);
+  page = Math.min(Math.max(0, Math.trunc(page)), pages - 1);
   const rows = await db.listReleased(env.DB, PAGE_SIZE, page * PAGE_SIZE);
   const pg = pager(page, total, (n) => `rq:${n}`);
   const text = clip(`${M.releasedHead}\n` + rows.map((r, i) => `${page * PAGE_SIZE + i + 1}. ${safeTitle(r)}`).join("\n") + `\n\n${pg.line}`);
   const kb = rows.map((r) => [{ text: `↩️ ${itemTitle(r).slice(0, 18)}`, callback_data: `rb:${r.id}` }]);
   if (pg.nav.length) kb.push(pg.nav);
+  kb.push(back);
   await putList(d, chat, msgId, text, { inline_keyboard: kb });
 }
 
@@ -375,13 +406,13 @@ async function openDeep(item, cb, env, d, chat) {
 }
 
 /** ip：/read 展開的深讀導讀卡上「設為進行中」 */
-async function markInProgress(item, cb, env, d, chat, msgId) {
+async function markInProgress(item, ctx, cb, env, d, chat, msgId) {
   if (!db.isDeepForm(db.depthOf(item))) return void (await d.tg.answerCallback(cb.id, M.onlyDeepProgress));
   const r = await pickInProgress(env, item, SOURCE.READ);
   if (r === "full") return sayFull(env, d, cb, chat);
   await d.tg.answerCallback(cb.id, r === "ok" ? M.progressSet : M.progressAlready);
   const fresh = await db.getItem(env.DB, item.id);
-  await d.tg.editText(chat, msgId, formatReading(fresh), readingKeyboard(fresh, "r")).catch(() => {});
+  await sendReadingCard(env, d, chat, fresh, ctx || "r", msgId);
 }
 
 /** sd：深讀時段導讀卡的「下次再說」——保留進行中，只記事件 */
@@ -450,13 +481,17 @@ async function saveEdit(item, ctx, code, cb, env, d, chat, msgId) {
   if (diff.depth) await syncDepthToNotion(env, d, fresh, diff.depth);
 }
 
-/** rt／rl／rx／rv／rd／rr／sk／sb／sd／rb／ip／dv／nop 的分流 */
+/** 處理 /read 導覽和其他導讀卡按鈕 */
 export async function handleReadingCallback(kind, arg, arg2, cb, env, d, arg3) {
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
   if (!chat || kind === "nop") return void (await d.tg.answerCallback(cb.id));
   if (kind === "rx") {
     await d.tg.answerCallback(cb.id);
-    return showReleased(env, d, chat);
+    return showReleased(env, d, chat, 0, msgId);
+  }
+  if (kind === "ri") {
+    await d.tg.answerCallback(cb.id);
+    return showInProgress(env, d, chat, msgId);
   }
   if (kind === "rp") { // rp:<s|m|l>:<重要度>:<頁>：翻頁，原地更新
     if (!DFROM[arg] || !LEVELS.includes(arg2)) return void (await d.tg.answerCallback(cb.id));
@@ -468,16 +503,17 @@ export async function handleReadingCallback(kind, arg, arg2, cb, env, d, arg3) {
     return showReleased(env, d, chat, Number(arg) || 0, msgId);
   }
   if (kind === "rt") {
-    if (!DFROM[arg]) return void (await d.tg.answerCallback(cb.id));
     await d.tg.answerCallback(cb.id);
-    return showDepthLevels(env, d, chat, DFROM[arg]);
+    if (!arg) return showReadMenu(env, d, chat, msgId);
+    if (DFROM[arg]) return showDepthLevels(env, d, chat, DFROM[arg], msgId);
+    return;
   }
   if (kind === "rl") {
     // rl:<s|m|l>:<重要度>；舊版卡片是 rl:<q|d>:<重要度> 或 rl:<重要度>（當作短讀）
     const depth = DFROM[arg] ?? DEPTH.SHORT, level = DFROM[arg] ? arg2 : arg;
     if (!LEVELS.includes(level)) return void (await d.tg.answerCallback(cb.id));
     await d.tg.answerCallback(cb.id);
-    return showLevel(env, d, chat, depth, level);
+    return showLevel(env, d, chat, depth, level, 0, msgId);
   }
   if (kind === "sb") {
     if (!LEVELS.includes(arg)) return void (await d.tg.answerCallback(cb.id));
@@ -488,7 +524,10 @@ export async function handleReadingCallback(kind, arg, arg2, cb, env, d, arg3) {
       if (it?.status === STATUS.DONE) await logEvent(env, it.id, EVENT.SNOOZED, SOURCE.READ);
     }
     await d.tg.answerCallback(cb.id, arg2 ? feedbackSnooze() : undefined);
-    return showLevel(env, d, chat, depth, arg);
+    if (arg3 === "ri") return showInProgress(env, d, chat, msgId);
+    const origin = parseListContext(arg3);
+    if (origin) return showLevel(env, d, chat, DFROM[origin[1]], LEVELS[Number(origin[2])], Number(origin[3]), msgId);
+    return showLevel(env, d, chat, depth, arg, 0, msgId);
   }
   const item = await db.getItem(env.DB, Number(arg));
   if (!item) return void (await d.tg.answerCallback(cb.id, M.notFoundThis));
@@ -498,11 +537,12 @@ export async function handleReadingCallback(kind, arg, arg2, cb, env, d, arg3) {
 
   if (kind === "rv") {
     await d.tg.answerCallback(cb.id);
+    if (arg2 === "ri" || parseListContext(arg2)) return sendReadingCard(env, d, chat, item, arg2, msgId);
     return sendReadingCard(env, d, chat, item);
   }
   if (kind === "rd" || kind === "rr") return finish(kind, item, arg2, cb, env, d);
   if (kind === "dv") return openDeep(item, cb, env, d, chat);
-  if (kind === "ip") return markInProgress(item, cb, env, d, chat, msgId);
+  if (kind === "ip") return markInProgress(item, arg2, cb, env, d, chat, msgId);
   if (kind === "sd") return snoozeDeep(item, cb, env, d, chat, msgId);
   if (kind === "ed") return openEdit(item, arg2, cb, env, d, chat, msgId);
   if (kind === "ex") return closeEdit(item, arg2, cb, env, d, chat, msgId);

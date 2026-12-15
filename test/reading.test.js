@@ -217,10 +217,10 @@ describe("放生與救回", () => {
     await handleUpdate(msg("/read"), ENV(db), d);
     const menu = d.sent.at(-1).extra.reply_markup.inline_keyboard;
     expect(menu[1]).toEqual([{ text: "🫳 已放生 (2)", callback_data: "rx" }]);
-    await handleUpdate(cb("rx"), ENV(db), d);
+    await handleUpdate(cb("rx", d.sent.at(-1).message_id), ENV(db), d);
     const list = d.sent.at(-1);
     expect(list.text.indexOf("後放生")).toBeLessThan(list.text.indexOf("先放生"));
-    expect(list.extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data)).toEqual([`rb:${b}`, `rb:${a}`]);
+    expect(list.extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data)).toEqual([`rb:${b}`, `rb:${a}`, "rt"]);
     d.setStatus = vi.fn(async () => {});
     await handleUpdate(cb(`rb:${a}`), ENV(db), d);
     expect(d.setStatus).toHaveBeenCalledWith(expect.anything(), "pg-a", "已歸檔");
@@ -243,8 +243,9 @@ describe("放生與救回", () => {
     add(db, { status: "已放生" });
     await handleUpdate(msg("/read"), ENV(db), d);
     expect(d.sent[0].extra.reply_markup.inline_keyboard[1][0].text).toBe("🫳 已放生 (1)");
-    await handleUpdate(cb("rx"), ENV(makeDb()), d);
-    expect(d.sent.at(-1).text).toBe(COPY.persona.readEmpty);
+    await handleUpdate(cb("rx", d.sent[0].message_id), ENV(makeDb()), d);
+    expect(d.sent[0].text).toBe(COPY.msg.releasedNone);
+    expect(d.sent[0].extra.reply_markup.inline_keyboard.flat()).toEqual([{ text: "⬅️ 返回", callback_data: "rt" }]);
   });
 });
 
@@ -302,23 +303,76 @@ describe("/read", () => {
     await handleUpdate(msg("/read"), ENV(db), d);
     expect(d.sent[0].text).toBe(COPY.persona.readEmpty);
   });
-  it("三顆計數按鈕；清單最多 5 筆且收藏最早在前；點標題送導讀卡", async () => {
+  it("選時長、重要度、開卡與返回都原地編輯同一則訊息", async () => {
     const { db, d } = setup();
     const ids = []; for (let i = 0; i < 7; i++) ids.push(add(db, { imp: "高", title: `H${i}`, at: `2026-01-0${7 - i}T00:00:00Z` }));
     add(db, { imp: "低" }); add(db, { imp: "中", status: "閱讀完畢" });
     await handleUpdate(msg("/read"), ENV(db), d);
-    expect(d.sent[0].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["⚡ 短讀 (8)", "⏱ 中讀 (0)", "📖 長讀 (0)"]);
-    expect(d.sent[0].extra.reply_markup.inline_keyboard[1].map((b) => b.text)).toEqual(["🫳 已放生 (0)"]);
-    await handleUpdate(cb("rt:s"), ENV(db), d);
-    expect(d.sent[1].extra.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(["高 (7)", "中 (0)", "低 (1)"]);
-    await handleUpdate(cb("rl:s:高"), ENV(db), d);
-    const list = d.sent[2];
-    expect(list.extra.reply_markup.inline_keyboard).toHaveLength(6); // 5 則＋下一頁
+    const list = d.sent[0];
+    const keyboard = () => list.extra.reply_markup.inline_keyboard;
+    const press = (data) => handleUpdate(cb(data, list.message_id), ENV(db), d);
+    const back = () => press(keyboard().at(-1)[0].callback_data);
+    expect(keyboard()[0].map((b) => b.text)).toEqual(["⚡ 短讀 (8)", "⏱ 中讀 (0)", "📖 長讀 (0)"]);
+    expect(keyboard()[1].map((b) => b.text)).toEqual(["🫳 已放生 (0)"]);
+    await press("rt:s");
+    expect(keyboard()[0].map((b) => b.text)).toEqual(["高 (7)", "中 (0)", "低 (1)"]);
+    await press("rl:s:高");
+    expect(keyboard()).toHaveLength(7); // 5 則＋下一頁＋返回
     expect(list.text).toContain("第 1／2 頁，共 7 則");
     expect(list.text.indexOf("H6")).toBeLessThan(list.text.indexOf("H5")); // 最早（i=6 日期最早）在前
-    await handleUpdate(cb(list.extra.reply_markup.inline_keyboard[0][0].callback_data), ENV(db), d);
-    expect(d.sent[3].text).toContain("📖 H6");
-    expect(d.sent[3].extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`rd:${ids[6]}:r`, `rr:${ids[6]}:r`, `sb:高:${ids[6]}`]);
+    await press(keyboard()[0][0].callback_data);
+    expect(list.text).toContain("📖 H6");
+    expect(keyboard()[0][0].callback_data).toMatch(new RegExp(`^rd:${ids[6]}:`));
+    await press(keyboard()[0][2].callback_data);
+    expect(list.text).toContain("第 1／2 頁");
+    await back();
+    expect(list.text).toContain("要讀哪一級");
+    await back();
+    expect(keyboard()[0][0].text).toBe("⚡ 短讀 (8)");
+    expect(d.sent).toHaveLength(1);
+    expect(d.edits.every((e) => e.m === list.message_id)).toBe(true);
+  });
+
+  it("有進行中時首層可直接繼續讀，同級較新的進行中項目也置頂", async () => {
+    const { db, d } = setup();
+    add(db, { title: "較舊收藏", depth: "長讀", at: "2026-01-01T00:00:00Z" });
+    const current = add(db, { title: "正在啃的文章", depth: "長讀", at: "2026-01-02T00:00:00Z", prog: "2026-02-01T00:00:00Z" });
+    await handleUpdate(msg("/read"), ENV(db), d);
+    const m = d.sent[0];
+    const keyboard = () => m.extra.reply_markup.inline_keyboard;
+    const press = (data) => handleUpdate(cb(data, m.message_id), ENV(db), d);
+    expect(keyboard()[0][0].text).toBe("🚧 繼續讀 (1)");
+    await press(keyboard()[0][0].callback_data);
+    expect(m.text).toContain("正在啃的文章");
+    expect(m.text).not.toContain("較舊收藏");
+    await press(keyboard()[0][0].callback_data);
+    expect(m.text).toContain("📖 正在啃的文章");
+    expect(m.text).toContain("進行中");
+    await press(keyboard()[0][2].callback_data);
+    expect(m.text).toContain("🚧 進行中的收藏");
+    expect(row(db, current).in_progress_at).toBe("2026-02-01T00:00:00Z");
+    await press(keyboard().at(-1)[0].callback_data);
+    await press("rt:l");
+    await press("rl:l:中");
+    expect(m.text).toContain("1. 🚧 正在啃的文章\n2. 較舊收藏");
+    expect(d.sent).toHaveLength(1);
+  });
+
+  it("原地編輯失敗時另送可操作的選單，空清單也能返回", async () => {
+    const { db, d } = setup();
+    add(db, { imp: "高", depth: "短讀" });
+    await handleUpdate(msg("/read"), ENV(db), d);
+    const edit = d.tg.editText;
+    d.tg.editText = vi.fn().mockRejectedValueOnce(new Error("訊息已被刪除")).mockImplementation(edit);
+    await handleUpdate(cb("rt:s", d.sent[0].message_id), ENV(db), d);
+    expect(d.sent).toHaveLength(2);
+    const menu = d.sent[1];
+    const press = (data) => handleUpdate(cb(data, menu.message_id), ENV(db), d);
+    await press("rl:s:低");
+    expect(menu.text).toContain("目前沒有待閱讀的收藏");
+    await press(menu.extra.reply_markup.inline_keyboard.at(-1)[0].callback_data);
+    expect(menu.text).toContain("要讀哪一級");
+    expect(d.sent).toHaveLength(2);
   });
 });
 

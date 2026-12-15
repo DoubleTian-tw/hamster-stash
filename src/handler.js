@@ -1,4 +1,4 @@
-import { extractUrls, normalizeUrl, platformOf, fetchPage } from "./fetcher.js";
+import { extractUrls, normalizeUrl, platformOf, postAuthor, fetchPage } from "./fetcher.js";
 import { summarize, classifyDepth, extractCourses, friendlyGeminiError, TAGS } from "./gemini.js";
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, DFROM, formatSummary, metaLine, timeText, pendingMenu, pendingMenuText, linkOf, linkText, clip, safeTitle } from "./telegram.js";
 import { estimateItem, LEVEL_MEDIAN } from "./estimate.js";
@@ -75,18 +75,27 @@ async function present(env, d, item, r, ph) {
 
 async function failSummary(env, d, item, why, ph) {
   const sent = await deliver(d, item.chat_id, ph, `${why}\n${M.failSummaryTail(linkOf(item))}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } });
+  if (item.bot_message_id && item.bot_message_id !== sent.message_id) await d.tg.editText(item.chat_id, item.bot_message_id, MOVED).catch(() => {});
   await db.update(env.DB, item.id, { bot_message_id: sent.message_id }).catch(() => {});
 }
 
-/** 組給 Gemini 的內容；社群貼文的 og:title 只是「作者 on 平台」，略過 */
-function composeContent(page, platform, ref) {
+/** 抓取並保存可用的原文與作者。社群貼文的署名不交給 Gemini 當作標題。 */
+async function fetchContent(env, d, item, url, ref) {
+  const page = await d.fetchPage(url);
   const parts = [];
   if (page?.ok) {
-    if (platform === "其他" && page.title) parts.push(`標題：${page.title}`);
+    if (item.platform === "其他" && page.title) parts.push(`標題：${page.title}`);
     if (page.description) parts.push(page.description);
   }
   if (ref) parts.push(ref);
-  return parts.join("\n");
+  const content = parts.join("\n");
+  const author = postAuthor(url, page);
+  const fields = {};
+  if (content) fields.raw_text = content;
+  if (author) fields.author = author;
+  if (Object.keys(fields).length) await db.update(env.DB, item.id, fields);
+  const failure = page.reason ? `${P.fetchFail}\n${M.fetchReason(page.reason)}` : P.fetchFail;
+  return { content, failure };
 }
 
 /** 收連結：重複收藏回「已收藏過」（不發佔位）；其餘建立紀錄並回佔位訊息。回傳要接著處理的項目，沒有就 null */
@@ -111,10 +120,8 @@ async function prepareLink(env, d, { chat, messageId, idx, url, ref }) {
 }
 
 async function runLink(env, d, { item, url, ref, ph }) {
-  const page = await d.fetchPage(url);
-  if (!page.ok && !ref) return failSummary(env, d, item, `${P.fetchFail}\n${M.fetchReason(page.reason)}`, ph);
-  const content = composeContent(page, item.platform, ref);
-  await db.update(env.DB, item.id, { raw_text: content });
+  const { content, failure } = await fetchContent(env, d, item, url, ref);
+  if (!content) return failSummary(env, d, item, failure, ph);
   try {
     await present(env, d, item, await callSummarize(env, d, item.id, content, null), ph);
   } catch (e) {
@@ -159,9 +166,9 @@ async function newCollectionFromContent(env, d, { chat, messageId, content, file
   }
 }
 
-/** 把補充內容綁到待確認的項目並重算 */
+/** 把補充內容綁到待確認或未摘要的項目並重算 */
 async function supplement(env, d, item, { text, fileId }) {
-  if (item.status !== db.STATUS.PENDING) return void (await d.tg.sendMessage(item.chat_id, item.status === db.STATUS.DONE ? NO_SUPPLEMENT_DONE : M.noSupplement));
+  if (!db.canSupplement(item)) return void (await d.tg.sendMessage(item.chat_id, item.status === db.STATUS.DONE ? NO_SUPPLEMENT_DONE : M.noSupplement));
   const combined = [item.raw_text, text && `補充內容：\n${text}`].filter(Boolean).join("\n\n");
   const ph = await startProcessing(d, item.chat_id);
   let image = null;
@@ -252,6 +259,7 @@ async function handleMessage(msg, env, d) {
   const draft = replied ? await db.findLearnDraftByPrompt(env.DB, chat, replied.message_id) : null;
   if (draft) return handleLearnReply(draft, text, env, d, chat);
 
+  if (db.canSupplement(boundItem)) return supplement(env, d, boundItem, { text });
   const urls = extractUrls(text);
   if (urls.length) {
     if (urls.length > MAX_LINKS) await d.tg.sendMessage(chat, M.tooManyLinks(MAX_LINKS, urls.length - MAX_LINKS));
@@ -380,7 +388,7 @@ async function handleMenuCallback(kind, pid, arg, cb, env, d) {
   }
   const item = await db.getItem(env.DB, Number(arg));
   if (!item) return void (await d.tg.sendMessage(chat, M.notFoundItem));
-  if (item.status !== db.STATUS.PENDING) return void (await d.tg.sendMessage(chat, item.status === db.STATUS.DONE ? NO_SUPPLEMENT_DONE : M.noSupplement));
+  if (!db.canSupplement(item)) return void (await d.tg.sendMessage(chat, item.status === db.STATUS.DONE ? NO_SUPPLEMENT_DONE : M.noSupplement));
   await done();
   await supplement(env, d, item, { text: pin.content || "", fileId: pin.file_id });
 }
@@ -430,15 +438,14 @@ async function handlePendingCallback(kind, id, cb, env, d) {
   const ph = await startProcessing(d, chat);
   let content = item.raw_text || "";
   if (!content && item.url) {
-    const page = await d.fetchPage(item.url);
-    content = composeContent(page, item.platform, "");
-    if (!content) return void (await deliver(d, chat, ph, `${P.fetchFail}\n${M.pasteOrScreenshot(linkText(item))}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } }));
-    await db.update(env.DB, item.id, { raw_text: content });
+    const fetched = await fetchContent(env, d, item, item.url, "");
+    if (!fetched.content) return failSummary(env, d, item, fetched.failure, ph);
+    content = fetched.content;
   }
   try {
     await present(env, d, item, await callSummarize(env, d, item.id, content, null), ph);
   } catch (e) {
-    await deliver(d, chat, ph, `${friendlyGeminiError(e)}\n${M.keepUnsummarized}\n🔗 ${linkText(item)}`, { reply_markup: { inline_keyboard: [rmButton(item.id)] } });
+    await failSummary(env, d, item, friendlyGeminiError(e), ph);
   }
 }
 
@@ -449,7 +456,7 @@ async function handleCallback(cb, env, d) {
     return void (await d.tg.sendMessage(cb.message.chat.id, HELP));
   }
   if (["s", "sn", "sc"].includes(kind)) return handleMenuCallback(kind, a, b, cb, env, d);
-  if (["rt", "rl", "rx", "rv", "rd", "rr", "sk", "sb", "sd", "rb", "ip", "dv", "ed", "eu", "ev", "ex", "rp", "rq", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d, c);
+  if (["rt", "rl", "rx", "ri", "rv", "rd", "rr", "sk", "sb", "sd", "rb", "ip", "dv", "ed", "eu", "ev", "ex", "rp", "rq", "nop"].includes(kind)) return handleReadingCallback(kind, a, b, cb, env, d, c);
   if (LEARN_KINDS.includes(kind)) return handleLearnCallback(kind, a, b, c, cb, env, d);
   if (["pc", "rs"].includes(kind)) return handlePendingCallback(kind, a, cb, env, d);
   if (["rm", "rmy", "rmn"].includes(kind)) return handleRemoveCallback(kind, a, b, cb, env, d);

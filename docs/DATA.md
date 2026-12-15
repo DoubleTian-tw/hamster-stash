@@ -17,7 +17,7 @@
 ### 1.2 固定分類值
 - **標籤（`TAGS` in `src/gemini.js`，5 類）**：`AI 新聞`、`技術文章`、`工具與開源`、`課程學習`、`其他`
 - **重要度（`IMPORTANCE` in `src/telegram.js`，3 級）**：`高`、`中`、`低`
-- **平台（`platformOf` in `src/fetcher.js`，4 類）**：`Threads`、`IG`、`FB`、`其他`（依網址網域判斷；不存作者）
+- **平台（`platformOf` in `src/fetcher.js`，4 類）**：`Threads`、`IG`、`FB`、`其他`（依網址網域判斷）
 - **時長（`DEPTH` in `src/db.js`）**：`短讀`（<5 分鐘）、`中讀`（5–15）、`長讀`（>15）；`items.depth` 沿用（Notion 欄位仍叫「消化方式」）。舊值 `快讀`／`深讀` 與 NULL 視為**尚未分類**（`depth_rubric` <3 同），不進每日推播與 `/read`，由 `/sort all` 重判。分鐘換算見 `src/estimate.js`（SPEC §2.5）。
 - **內容類型（`CONTENT_TYPES` in `src/estimate.js`，6 類）**：`新聞資訊`、`資源清單`、`工具教學`、`工具介紹`、`概念課程`、`觀點心得`。
 - **在乎清單（`CARE_LIST` in `src/profile.js`）**：高／中／低三級的主題常數，給 LLM 判重要度；第二批多人時改存 users 表。
@@ -26,7 +26,7 @@
 
 ---
 
-## 2. D1 資料表結構（目前生效至 `0010_learn_manual.sql`）
+## 2. D1 資料表結構（目前生效至 `0011_item_author.sql`）
 
 ### 2.1 `items`（收藏主表）
 | 欄位 | 型別 | 預設／約束 | 用途 |
@@ -41,6 +41,7 @@
 | `url_norm` | TEXT | | 正規化連結（去追蹤參數／www／hash／尾斜線，去重用） |
 | `platform` | TEXT | | `Threads`／`IG`／`FB`／`其他` |
 | `title` | TEXT | | Gemini 產生的 20–30 字標題 |
+| `author` | TEXT | 可為 NULL | 可辨識的原作者或帳號，確認卡在標題下方顯示（`0011`） |
 | `raw_text` | TEXT | | 抓到的原文與補充文字 |
 | `summary` | TEXT | | 舊版摘要相容欄；新版寫入同 `one_liner` |
 | `one_liner` | TEXT | | 40 字內一句話摘要 |

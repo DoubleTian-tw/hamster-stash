@@ -1,4 +1,5 @@
 export const STATUS = { PENDING: "待確認", DONE: "已歸檔", UNSUMMARIZED: "未摘要", CANCELLED: "已取消", READ: "閱讀完畢", RELEASED: "已放生" };
+export const canSupplement = (item) => item?.status === STATUS.PENDING || item?.status === STATUS.UNSUMMARIZED;
 /** D1 狀態 → Notion「狀態」select 值（只有歸檔後的三種會寫進 Notion） */
 export const NOTION_STATUS = { [STATUS.DONE]: "已歸檔", [STATUS.READ]: "閱讀完畢", [STATUS.RELEASED]: "放生" };
 export const EVENT = { SAVED: "saved", ARCHIVED: "archived", PUSHED: "pushed", DONE: "done", RELEASED: "released", SNOOZED: "snoozed", REVIVED: "revived", SUMMARIZE: "summarize_call", PICKED: "picked", DEPTH_CHANGED: "depth_changed", EDITED: "edited" };
@@ -54,9 +55,9 @@ export async function update(db, id, fields) {
 export const listPending = async (db, limit = 10) =>
   (await db.prepare("SELECT * FROM items WHERE status=? ORDER BY created_at DESC, id DESC LIMIT ?").bind(STATUS.PENDING, limit).all()).results;
 
-/** 待補內容：待確認且（需要截圖或被截斷），新→舊 */
+/** 待補內容：未摘要，或待確認且需要截圖／原文被截斷，新→舊 */
 export const listSupplementable = async (db, chat_id, limit = 5) =>
-  (await db.prepare("SELECT * FROM items WHERE chat_id=? AND status=? AND (awaiting_screenshot=1 OR is_truncated=1) ORDER BY created_at DESC, id DESC LIMIT ?").bind(chat_id, STATUS.PENDING, limit).all()).results;
+  (await db.prepare("SELECT * FROM items WHERE chat_id=? AND (status=? OR (status=? AND (awaiting_screenshot=1 OR is_truncated=1))) ORDER BY created_at DESC, id DESC LIMIT ?").bind(chat_id, STATUS.UNSUMMARIZED, STATUS.PENDING, limit).all()).results;
 
 export async function addPendingInput(db, { chat_id, message_id, kind, content, file_id }) {
   const r = await db.prepare("INSERT INTO pending_inputs (chat_id,message_id,kind,content,file_id,created_at) VALUES (?,?,?,?,?,?)")
@@ -126,7 +127,7 @@ export const listReleased = async (db, limit = 5, offset = 0) =>
   (await db.prepare("SELECT i.*, (SELECT MAX(created_at) FROM events e WHERE e.item_id=i.id AND e.type='released') AS released_at FROM items i WHERE i.status=? ORDER BY released_at IS NULL, released_at DESC, i.id DESC LIMIT ? OFFSET ?").bind(STATUS.RELEASED, limit, offset).all()).results;
 
 export const listUnreadByImportance = async (db, level, limit = 5, depth = DEPTH.SHORT, offset = 0) =>
-  (await db.prepare(`SELECT * FROM items WHERE status=? AND importance=? AND ${DEPTH_SQL[depth]} ORDER BY created_at, id LIMIT ? OFFSET ?`).bind(STATUS.DONE, level, limit, offset).all()).results;
+  (await db.prepare(`SELECT * FROM items WHERE status=? AND importance=? AND ${DEPTH_SQL[depth]} ORDER BY (in_progress_at IS NOT NULL) DESC, created_at, id LIMIT ? OFFSET ?`).bind(STATUS.DONE, level, limit, offset).all()).results;
 
 /** { 高: n, 中: n, 低: n }（只算三級；指定時長） */
 export async function countUnreadByImportance(db, depth = DEPTH.SHORT) {

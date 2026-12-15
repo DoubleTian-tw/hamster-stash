@@ -146,7 +146,7 @@ const persona = {
 
   // ⑥ 邊界與錯誤
   quota: "（頰囊塞滿了）今天的整理額度用完了，先休息一下，明天再繼續囤！",
-  fetchFail: "（抓抓頭）這個連結我翻不開，直接把內文複製貼給我，我一樣幫你整理。",
+  fetchFail: "（抓抓頭）這個連結我讀不到內文。",
   deepFull: (n) => `（抱不住了）手上已經有 ${n} 則深讀在進行中囉，先處理掉一則再換這篇吧。`,
   glitch: "（手滑）剛才整理到一半卡住了，過一分鐘再丟一次給我試試。",
 };
@@ -173,12 +173,14 @@ const buttons = {
   noSave: "🗑 不收藏",
   confirm: "確定",
   back: "返回",
+  readBack: "⬅️ 返回",
   moreTags: "其他標籤…",
   importance: (v) => `重要度 ${v}`,
   resummarize: (title) => `重新摘要：${title}`,
   saveAsNew: "存成新收藏",
   short: (n) => `⚡ 短讀 (${n})`,
   mid: (n) => `⏱ 中讀 (${n})`,
+  continueReading: (n) => `🚧 繼續讀 (${n})`,
   long: (n) => `📖 長讀 (${n})`,
   accept: "✅ 收下",
   released: (n) => `🫳 已放生 (${n})`,
@@ -222,7 +224,7 @@ const commands = [
 
 const msg = {
   hint: (commandLine) => `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${commandLine}`,
-  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，標籤、重要度與時長都幫你預選好，按「✅ 收下」就歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖\n• 資源清單類（例如免費課程目錄）的卡片上有「📚 挑課」，勾想學的課存進 /learn 收藏庫；也能在 /learn 按「➕ 自己加」自己寫一門",
+  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，標籤、重要度與時長都幫你預選好，按「✅ 收下」就歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖\n• 找舊收藏：在和囤囤鼠的聊天室用 Telegram 搜尋，輸入標題關鍵字、作者或帳號\n• 資源清單類（例如免費課程目錄）的卡片上有「📚 挑課」，勾想學的課存進 /learn 收藏庫；也能在 /learn 按「➕ 自己加」自己寫一門",
   unknownCommand: "不認識這個指令。",
   moved: "已移到下方（請用最新的那張卡）",
   safe: { 已歸檔: "這筆已經歸檔了", 已取消: "這筆已取消收藏", 閱讀完畢: "這筆已經讀完了", 已放生: "這筆已經放生了" },
@@ -230,12 +232,11 @@ const msg = {
   noSupplement: "這筆目前不能補內容。",
   archivedRemove: "已歸檔的項目請在 Notion 裡刪除。",
   alreadySaved: (status, link) => `這則已經收藏過了，目前狀態：${status}。\n🔗 ${link}`,
-  failSummaryTail: (link) => `已先存成「未摘要」，內容沒有遺失。${link ? `\n🔗 ${link}` : ""}`,
+  failSummaryTail: (link) => `已先存成「未摘要」，內容沒有遺失。\n請「回覆」這則訊息貼上原文或傳截圖，也可以用 /save 內容 選這則收藏。${link ? `\n🔗 ${link}` : ""}`,
   fetchReason: (reason) => `原因：${reason}`,
   downloadPhotoFail: "下載截圖失敗，請再傳一次。",
   downloadImageFail: "下載圖片失敗，請再傳一次。",
   supplementKeep: "原本的收藏保持不變。",
-  keepUnsummarized: "這筆仍維持「未摘要」，稍後可再從 /pending 重試。",
   noPending: "目前沒有待確認的項目。",
   pendingMore: (n) => `還有 ${n} 筆，處理後再查看`,
   unsummarized: "［未摘要］",
@@ -254,7 +255,7 @@ const msg = {
   alreadySummarized: "這筆已經摘要好了，請重新 /pending",
   cardStale: "這則訊息已更新，請用最新的那則",
   depthChanged: (label) => `已改成${label}`,
-  pasteOrScreenshot: (link) => `請用 /save 貼上原文文字，或傳截圖給我。\n🔗 ${link}`,
+  summaryAuthor: (author) => `作者／帳號：${author}`,
 
   // 歸檔
   archiveFail: (why) => `寫入 Notion 失敗了${why}（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次「✅ 收下」重試。`,
@@ -263,7 +264,7 @@ const msg = {
 
   // 確認卡
   summaryTruncated: "⚠️ 原文被截斷，可能不完整",
-  summaryIncomplete: "內容看起來不完整。請優先貼上原文文字（長按複製後用 /save 貼上，或回覆這則訊息），複製不到再傳截圖。",
+  summaryIncomplete: "內容看起來不完整。請優先貼上原文文字：回覆這則訊息，或用 /save 內容 選這則收藏。複製不到時，可以回覆這則訊息傳截圖。",
   summaryAccept: "標籤、重要度與時長都幫你預選好了，沒問題直接按「✅ 收下」；想改就點選後再收下。",
   pickFirst: "請先選好標籤與重要度，再按「✅ 收下」",
   // 時長與重要度一行：⏱ 約 N 分鐘・短讀｜重要度：高（理由）；缺的部分略過
@@ -306,7 +307,9 @@ const msg = {
   readNoneDepth: (label) => `目前沒有待閱讀的${label}收藏。`,
   readLevelAsk: (label, total) => `${label}：要讀哪一級的收藏？（${total} 則）`,
   readLevelNone: (label, level) => `${label}重要度「${level}」目前沒有待閱讀的收藏。`,
-  readLevelHead: (label, level) => `${label}重要度「${level}」待閱讀（收藏最早的在前）：`,
+  readLevelHead: (label, level) => `${label}重要度「${level}」待閱讀（進行中在前，其餘依收藏時間）：`,
+  readProgressHead: "🚧 進行中的收藏",
+  readProgressNone: "目前沒有進行中的收藏。",
   releasedNone: "目前沒有放生的收藏。",
   releasedHead: "已放生（最近放生的在前），點一下可救回待閱讀：",
   pageLine: (page, pages, total) => `第 ${page}／${pages} 頁，共 ${total} 則`,

@@ -1,6 +1,7 @@
 import { MENU_COMMANDS } from "./commands.js";
-import { DEPTHS, depthOf, depthLabel } from "./db.js";
+import { STATUS, DEPTHS, depthOf, depthLabel } from "./db.js";
 import { COPY } from "./copy.js";
+import { postAuthor } from "./fetcher.js";
 import { itemTitle } from "./notion.js";
 
 const { buttons: B, msg: M } = COPY;
@@ -113,7 +114,10 @@ export function formatSummary(item, r, opener) {
   const lines = opener ? [opener, ""] : [];
   if (linkOf(item)) lines.push(`🔗 ${linkOf(item)}`, "");
   if (item.is_truncated) lines.push(M.summaryTruncated, "");
-  lines.push(`📌 ${noCmd(item.title)}`, "", noCmd(item.one_liner || item.summary || ""));
+  lines.push(`📌 ${noCmd(item.title)}`);
+  const author = item.author || postAuthor(linkOf(item));
+  if (author) lines.push(M.summaryAuthor(noCmd(author)));
+  lines.push("", noCmd(item.one_liner || item.summary || ""));
   const kp = parseArr(item.key_points).slice(0, 3);
   if (kp.length) lines.push("", ...kp.map((p) => `• ${noCmd(p)}`));
   if (r?.needsScreenshot) lines.push("", M.summaryIncomplete);
@@ -123,7 +127,7 @@ export function formatSummary(item, r, opener) {
 
 export function pendingMenuText(items) {
   if (!items.length) return `${M.pendingMenuAsk}\n${M.pendingMenuNone}`;
-  return clip(`${M.pendingMenuAsk}\n` + items.map((it, i) => `${i + 1}. ${noCmd(it.title) || M.untitled}\n   ${linkText(it)}`).join("\n"));
+  return clip(`${M.pendingMenuAsk}\n` + items.map((it, i) => `${i + 1}. ${noCmd(it.title) || M.untitled}${it.status === STATUS.UNSUMMARIZED ? M.unsummarized : ""}\n   ${linkText(it)}`).join("\n"));
 }
 
 export function pendingMenu(pid, items) {

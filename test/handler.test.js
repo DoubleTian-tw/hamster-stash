@@ -34,7 +34,7 @@ describe("連結收藏", () => {
     expect(t).toContain("⏱ 約 1 分鐘・⚡短讀｜重要度：中 (理由)");
   });
 
-  it("連結旁的文字作為參考內容給 Gemini；社群貼文略過 og:title", async () => {
+  it("連結旁的文字作為參考內容給 Gemini；作者署名留在確認卡的標題下方", async () => {
     const db = makeDb(), summarize = vi.fn(async () => R());
     const d = makeDeps({ summarize, fetchPage: async () => ({ ok: true, title: "某人 (@x) on Threads", description: "內文" }) });
     await send(db, d, msg("標題文字 https://www.threads.com/share/abc"));
@@ -42,6 +42,10 @@ describe("連結收藏", () => {
     expect(text).toContain("標題文字");
     expect(text).toContain("內文");
     expect(text).not.toContain("@x");
+    expect(rows(db)[0]).toMatchObject({ title: "主題：結論", author: "某人 (@x)" });
+    expect(d.sent[0].text).toContain("📌 主題：結論\n作者／帳號：某人 (@x)");
+    await send(db, d, cb("pc:1"));
+    expect(d.sent.at(-1).text).toContain("📌 主題：結論\n作者／帳號：某人 (@x)");
   });
 
   it("截斷警示由程式加在最前面；needsScreenshot 用新提示文案", async () => {
@@ -92,6 +96,17 @@ describe("連結收藏", () => {
     expect(rows(db)[0].status).toBe("未摘要");
     expect(d.sent[0].text).toContain("403");
   });
+  it("重傳未摘要的連結再次抓取失敗，保留上次抓到的原文", async () => {
+    const db = makeDb(), url = "https://example.com/x";
+    const d = makeDeps({ summarize: async () => { throw new GeminiError("http", 503); } });
+    await send(db, d, msg(url));
+    const { raw_text } = rows(db)[0];
+    expect(raw_text).toContain("內文");
+    d.fetchPage = async () => ({ ok: false, reason: "對方網站回應 403" });
+    await send(db, d, msg(url));
+    expect(rows(db)).toHaveLength(1);
+    expect(rows(db)[0]).toMatchObject({ status: "未摘要", raw_text });
+  });
 });
 
 describe("純文字與指令", () => {
@@ -109,6 +124,7 @@ describe("純文字與指令", () => {
     await send(db, d, msg("/help"));
     expect(d.sent[0].text).toContain("囤囤鼠");
     expect(d.sent[1].text).toContain("/pending");
+    expect(d.sent[1].text).toContain("聊天室用 Telegram 搜尋");
   });
   it("/pending 列待確認（最多 5 筆，其餘註明還有 N 筆）", async () => {
     const db = makeDb(), d = makeDeps();
@@ -125,6 +141,66 @@ describe("純文字與指令", () => {
 });
 
 describe("/save 與補內容", () => {
+  const failedUrl = "https://www.threads.com/@yuan/post/abc";
+  const screenshot = [{ file_id: "screenshot", width: 1280, height: 960 }];
+  async function failedCapture() {
+    const db = makeDb();
+    const summarize = vi.fn(async () => R());
+    const fetchPage = vi.fn(async () => ({ ok: false, reason: "對方網站回應 403" }));
+    const d = makeDeps({ summarize, fetchPage });
+    await send(db, d, msg(failedUrl));
+    expect(d.sent[0].text).toContain("「回覆」這則訊息貼上原文或傳截圖");
+    const item = rows(db)[0];
+    expect(item.status).toBe("未摘要");
+    expect(summarize).not.toHaveBeenCalled();
+    return { db, d, summarize, fetchPage, item };
+  }
+
+  it.each([false, true])("回覆抓取失敗卡，連正文中的連結一併補進原紀錄（已重試：%s）", async (retried) => {
+    const { db, d, summarize, fetchPage, item } = await failedCapture();
+    if (retried) await send(db, d, cb(`rs:${item.id}`));
+    const card = d.sent.at(-1);
+    expect(card.text).toContain("「回覆」這則訊息");
+    const text = "這是原文，引用了 https://example.com/source";
+    await send(db, d, msg(text, { reply_to_message: { message_id: card.message_id, from: { is_bot: true } } }));
+    expect(summarize).toHaveBeenCalledExactlyOnceWith(expect.anything(), `補充內容：\n${text}`, null);
+    expect(fetchPage).toHaveBeenCalledTimes(retried ? 2 : 1);
+    expect(rows(db)).toHaveLength(1);
+    expect(rows(db)[0]).toMatchObject({ id: item.id, url: failedUrl, platform: "Threads", status: "待確認", author: "@yuan" });
+    expect(d.sent.at(-1).text).toContain(failedUrl);
+    expect(d.sent.at(-1).text).toContain("作者／帳號：@yuan");
+  });
+
+  it.each([true, false])("截圖可補進未摘要紀錄（直接回覆：%s）", async (reply) => {
+    const { db, d, summarize, item } = await failedCapture();
+    await send(db, d, msg(undefined, {
+      photo: screenshot,
+      ...(reply ? { reply_to_message: { message_id: item.bot_message_id, from: { is_bot: true } } } : {}),
+    }));
+    if (!reply) {
+      const menu = d.sent.at(-1);
+      expect(menu.text).toContain("［未摘要］");
+      await send(db, d, cb(menu.extra.reply_markup.inline_keyboard[0][0].callback_data, menu.message_id));
+    }
+    expect(summarize).toHaveBeenCalledExactlyOnceWith(expect.anything(), "", { base64: "AAAA", mimeType: "image/jpeg" });
+    expect(rows(db)).toHaveLength(1);
+    expect(rows(db)[0]).toMatchObject({ id: item.id, url: failedUrl, platform: "Threads", status: "待確認" });
+  });
+
+  it("/save 選單可選未摘要項目，合併既有原文並保留原連結", async () => {
+    const { db, d, summarize, fetchPage, item } = await failedCapture();
+    db.raw.prepare("UPDATE items SET raw_text=? WHERE id=?").run("原有段落", item.id);
+    await send(db, d, msg("/save 漏掉的段落"));
+    const menu = d.sent.at(-1);
+    expect(menu.text).toContain("［未摘要］");
+    expect(menu.text).toContain(failedUrl);
+    await send(db, d, cb(menu.extra.reply_markup.inline_keyboard[0][0].callback_data, menu.message_id));
+    expect(summarize).toHaveBeenCalledExactlyOnceWith(expect.anything(), "原有段落\n\n補充內容：\n漏掉的段落", null);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    expect(rows(db)).toHaveLength(1);
+    expect(rows(db)[0]).toMatchObject({ id: item.id, url: failedUrl, platform: "Threads", status: "待確認" });
+  });
+
   async function setup(over = {}) {
     const db = makeDb(), sum = vi.fn().mockResolvedValueOnce(R({ title: "舊標題", is_truncated: true, needsScreenshot: true })).mockResolvedValue(R({ title: "新標題" }));
     const d = makeDeps({ summarize: sum, ...over });

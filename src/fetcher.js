@@ -64,6 +64,14 @@ export function isSocial(url) {
   return /(^|\.)(instagram\.com|facebook\.com|fb\.com|fb\.watch|threads\.(com|net))$/i.test(new URL(url).hostname);
 }
 
+/** 社群 og:title 常用「作者 on 平台: 內文」，只取前面的署名 */
+export function postAuthor(url, page = {}) {
+  const titleAuthor = platformOf(url) === "其他" ? null : /^(.+?)\s+on\s+(?:Threads|Instagram|Facebook)(?:\s*:|$)/i.exec(page.title || "")?.[1];
+  const accountOf = (link) => platformOf(link) === "Threads" ? /^\/(@[\w.]+)(?:\/|$)/.exec(new URL(link).pathname)?.[1] : null;
+  const author = titleAuthor || page.author?.trim() || accountOf(page.finalUrl) || accountOf(url);
+  return author?.replace(/\s+/g, " ").trim().slice(0, 120) || null;
+}
+
 /** 抓 og:title / og:description。失敗回傳 { ok:false, reason }。 */
 export async function fetchPage(url) {
   const ua = isSocial(url) ? UA_BROWSER : UA_BOT;
@@ -78,7 +86,7 @@ export async function fetchPage(url) {
     const title = meta(html, "og:title") || (/<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1] ?? null);
     const description = meta(html, "og:description") || meta(html, "description");
     if (!title && !description) return { ok: false, reason: "頁面沒有可讀取的標題或內文（可能需要登入）" };
-    return { ok: true, title: title && decodeEntities(title).trim(), description: description && description.trim(), finalUrl: res.url || url };
+    return { ok: true, title: title && decodeEntities(title).trim(), description: description && description.trim(), author: meta(html, "author"), finalUrl: res.url || url };
   } catch (e) {
     return { ok: false, reason: e?.name === "TimeoutError" ? "抓取網頁逾時" : "無法連線到該網址" };
   }
