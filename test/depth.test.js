@@ -236,6 +236,33 @@ describe("深讀時段", () => {
     await runScheduled({ cron: "0 2 * * SAT" }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
   });
+  it("中讀和長讀各自輪替，未出現的低重要度先於上次出現的高重要度", async () => {
+    const { db, d } = setup();
+    const inProgress = add(db, { depth: "中讀", prog: "2026-02-01T00:00:00Z" });
+    const high = ["中讀", "長讀"].flatMap((depth) => Array.from({ length: 5 }, () => add(db, { depth, imp: "高", at: "2026-02-01T00:00:00Z" })));
+    const mid = add(db, { depth: "中讀", imp: "低" });
+    const long = add(db, { depth: "長讀", imp: "低" });
+    await runScheduled({ cron: DEEP_CRON }, ENV(db), d);
+    expect(btns(d.sent[0]).map((b) => b.callback_data)).toEqual([inProgress, ...high].map((id) => `dv:${id}`));
+    for (const id of high) expect(row(db, id).last_deep_shown_at).toBeTruthy();
+    for (const id of [inProgress, mid, long]) expect(row(db, id).last_deep_shown_at).toBeNull();
+
+    await runScheduled({ cron: "0 2 * * SAT" }, ENV(db), d);
+    const second = btns(d.sent[1]).map((b) => b.callback_data);
+    expect(second[1]).toBe(`dv:${mid}`);
+    expect(second[6]).toBe(`dv:${long}`);
+    expect(second).not.toContain(`dv:${high[4]}`);
+    expect(second).not.toContain(`dv:${high[9]}`);
+    expect(row(db, mid).last_deep_shown_at).toBeTruthy();
+    expect(row(db, long).last_deep_shown_at).toBeTruthy();
+  });
+  it("Telegram 傳送失敗時不記深讀候選的出現時間", async () => {
+    const { db, d } = setup();
+    const id = add(db, { depth: "中讀" });
+    d.tg.sendMessage = async () => { throw new Error("telegram unavailable"); };
+    await expect(runScheduled({ cron: DEEP_CRON }, ENV(db), d)).rejects.toThrow("telegram unavailable");
+    expect(row(db, id).last_deep_shown_at).toBeNull();
+  });
   it("只有進行中沒有候選：仍發訊息", async () => {
     const { db, d } = setup();
     add(db, { depth: "長讀", prog: "2026-02-01T00:00:00Z" });

@@ -25,6 +25,10 @@ export const CLASSIFIED_RUBRIC = 3;
 const DEPTH_SQL = Object.fromEntries(DEPTHS.map((d) => [d, `depth='${d}' AND COALESCE(depth_rubric,0)>=${CLASSIFIED_RUBRIC}`]));
 const UNCLASSIFIED_SQL = `(depth IS NULL OR depth NOT IN ('短讀','中讀','長讀') OR COALESCE(depth_rubric,0)<${CLASSIFIED_RUBRIC})`;
 const J = (v) => JSON.stringify(v ?? []);
+// Notion 歸檔的各次請求有逾時限制；Worker 若中途終止，下一輪仍能取得歸檔權。
+const ARCHIVE_LEASE_MINUTES = 5;
+const ARCHIVE_AVAILABLE = `(archive_started_at IS NULL OR archive_started_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now','-${ARCHIVE_LEASE_MINUTES} minutes'))`;
+export const isArchiving = (item) => Date.parse(item.archive_started_at) > Date.now() - ARCHIVE_LEASE_MINUTES * 60_000;
 
 export async function createItem(db, { chat_id, message_id, idx = 0, url, original_url, url_norm, platform, raw_text }) {
   const r = await db
@@ -39,17 +43,26 @@ export const getItem = (db, id) => db.prepare("SELECT * FROM items WHERE id=?").
 export const findByNorm = (db, norm) => db.prepare("SELECT * FROM items WHERE url_norm=? ORDER BY id DESC LIMIT 1").bind(norm).first();
 export const findByBotMessage = (db, chat_id, mid) => db.prepare("SELECT * FROM items WHERE chat_id=? AND bot_message_id=?").bind(chat_id, mid).first();
 
-/** 摘要結果寫入並進入「待確認」；標籤、重要度、時長一律預選 LLM 的建議（按「收下」才歸檔） */
-export async function setResult(db, id, r) {
-  await db
-    .prepare("UPDATE items SET title=?, one_liner=?, summary=?, key_points=?, list_items=?, cautions=?, is_truncated=?, candidate_tags=?, status=?, awaiting_screenshot=?, selected_tag=?, importance=?, importance_reason=?, importance_prev=NULL, content_type=?, hands_on_minutes=?, est_minutes=?, depth=?, depth_rubric=? WHERE id=?")
-    .bind(r.title, r.one_liner, r.one_liner, J(r.key_points), J(r.list_items), J(r.cautions), r.is_truncated ? 1 : 0, JSON.stringify(r.tags), STATUS.PENDING, r.needsScreenshot ? 1 : 0, r.tags?.[0] ?? null, r.importance ?? null, r.importance_reason ?? null, r.content_type ?? null, r.hands_on_minutes ?? 0, r.est_minutes ?? null, isDepth(r.depth) ? r.depth : null, DEPTH_RUBRIC, id)
+/** 摘要結果寫入並進入「待確認」；歸檔或取消已開始時，不讓晚到的摘要覆蓋狀態 */
+export async function setResult(db, id, r, rawText = null) {
+  const result = await db
+    .prepare(`UPDATE items SET title=?, one_liner=?, summary=?, key_points=?, list_items=?, cautions=?, is_truncated=?, candidate_tags=?, status=?, awaiting_screenshot=?, selected_tag=?, importance=?, importance_reason=?, importance_prev=NULL, content_type=?, hands_on_minutes=?, est_minutes=?, depth=?, depth_rubric=?, raw_text=COALESCE(?, raw_text) WHERE id=? AND status IN (?,?) AND ${ARCHIVE_AVAILABLE}`)
+    .bind(r.title, r.one_liner, r.one_liner, J(r.key_points), J(r.list_items), J(r.cautions), r.is_truncated ? 1 : 0, JSON.stringify(r.tags), STATUS.PENDING, r.needsScreenshot ? 1 : 0, r.tags?.[0] ?? null, r.importance ?? null, r.importance_reason ?? null, r.content_type ?? null, r.hands_on_minutes ?? 0, r.est_minutes ?? null, isDepth(r.depth) ? r.depth : null, DEPTH_RUBRIC, rawText, id, STATUS.UNSUMMARIZED, STATUS.PENDING)
     .run();
+  return !!result.meta?.changes;
 }
 
 export async function update(db, id, fields) {
   const keys = Object.keys(fields);
   await db.prepare(`UPDATE items SET ${keys.map((k) => k + "=?").join(",")} WHERE id=?`).bind(...keys.map((k) => fields[k]), id).run();
+}
+
+/** 只修改仍有效的待確認卡，避免歸檔期間改動預選值或重新綁定卡片 */
+export async function updatePendingCard(db, id, msgId, fields) {
+  const keys = Object.keys(fields);
+  const result = await db.prepare(`UPDATE items SET ${keys.map((k) => k + "=?").join(",")} WHERE id=? AND status=? AND ${ARCHIVE_AVAILABLE} AND bot_message_id IS ?`)
+    .bind(...keys.map((k) => fields[k]), id, STATUS.PENDING, msgId).run();
+  return !!result.meta?.changes;
 }
 
 export const listPending = async (db, limit = 10) =>
@@ -95,10 +108,34 @@ export async function countEventsSince(db, sinceIso) {
 export const listRemovable = async (db, limit = 10) =>
   (await db.prepare("SELECT * FROM items WHERE status IN (?,?) ORDER BY created_at DESC, id DESC LIMIT ?").bind(STATUS.PENDING, STATUS.UNSUMMARIZED, limit).all()).results;
 
-/** 確認卡「收下」的互斥：把 bot_message_id 清掉，只有第一個成功的人能歸檔（連點兩下不會建兩頁 Notion）。成功回 true */
-export async function claimCard(db, id, msgId) {
-  const r = await db.prepare("UPDATE items SET bot_message_id=NULL WHERE id=? AND bot_message_id=?").bind(id, msgId).run();
-  return !!r.meta?.changes;
+const READY_TO_ARCHIVE = `status=? AND ${ARCHIVE_AVAILABLE} AND selected_tag<>'' AND importance<>''`;
+
+/** 自動歸檔對象：已預選標籤與重要度的待確認項目，從最早的處理 */
+export const listExpiredPending = async (db, cutoff) =>
+  (await db.prepare(`SELECT id FROM items WHERE ${READY_TO_ARCHIVE} AND created_at<? ORDER BY created_at, id`).bind(STATUS.PENDING, cutoff).all()).results;
+
+/** 手動與排程共用互斥，歸檔失敗時仍有原卡可重試 */
+export async function claimArchive(db, id, msgId, cutoff) {
+  const scheduled = cutoff !== undefined;
+  const startedAt = new Date().toISOString();
+  const r = await db.prepare(`UPDATE items SET archive_started_at=? WHERE id=? AND ${READY_TO_ARCHIVE} AND ${scheduled ? "created_at<?" : "bot_message_id IS ?"}`)
+    .bind(startedAt, id, STATUS.PENDING, scheduled ? cutoff : msgId).run();
+  return r.meta?.changes ? startedAt : null;
+}
+
+/** 只有取得本次歸檔權的請求能回寫結果 */
+export async function finishArchive(db, id, startedAt, page = null) {
+  const result = page
+    ? await db.prepare("UPDATE items SET status=?, notion_page_id=?, notion_url=?, bot_message_id=NULL, archive_started_at=NULL WHERE id=? AND status=? AND archive_started_at=?")
+      .bind(STATUS.DONE, page.id, page.url, id, STATUS.PENDING, startedAt).run()
+    : await db.prepare("UPDATE items SET archive_started_at=NULL WHERE id=? AND archive_started_at=?").bind(id, startedAt).run();
+  return !!result.meta?.changes;
+}
+
+export async function cancelOpenItem(db, id) {
+  const result = await db.prepare(`UPDATE items SET status=?, awaiting_screenshot=0, archive_started_at=NULL WHERE id=? AND status IN (?,?) AND ${ARCHIVE_AVAILABLE}`)
+    .bind(STATUS.CANCELLED, id, STATUS.PENDING, STATUS.UNSUMMARIZED).run();
+  return !!result.meta?.changes;
 }
 
 /** 已取消的連結重新收藏：重置狀態 */
@@ -114,9 +151,9 @@ export const countOpen = async (db) =>
 // ---- 閱讀（待閱讀＝已歸檔） ----
 const IMP_RANK = "CASE importance WHEN '高' THEN 0 WHEN '中' THEN 1 WHEN '低' THEN 2 ELSE 3 END";
 
-/** 每日要推的短讀：重要度 高→中→低，同級最久沒推過（沒推過最優先），再依收藏時間最早；尚未分類（depth 空或準則版本 <3）的不推 */
+/** 每日要推的短讀：從未推過優先，再依推播時間、重要度、收藏時間排序；只推已分類項目 */
 export const nextToReadList = async (db, limit = 3) =>
-  (await db.prepare(`SELECT * FROM items WHERE status=? AND ${DEPTH_SQL[DEPTH.SHORT]} ORDER BY ${IMP_RANK}, COALESCE(last_pushed_at,''), created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
+  (await db.prepare(`SELECT * FROM items WHERE status=? AND ${DEPTH_SQL[DEPTH.SHORT]} ORDER BY last_pushed_at, ${IMP_RANK}, created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
 export const nextToRead = async (db) => (await nextToReadList(db, 1))[0] ?? null;
 
 /** 新推播前，讓所有舊推播卡失效 */
@@ -149,9 +186,14 @@ export const listInProgress = async (db, limit = MAX_IN_PROGRESS) =>
   (await db.prepare("SELECT * FROM items WHERE status=? AND in_progress_at IS NOT NULL ORDER BY in_progress_at, id LIMIT ?").bind(STATUS.DONE, limit).all()).results;
 export const countInProgress = async (db) =>
   (await db.prepare("SELECT COUNT(*) AS n FROM items WHERE status=? AND in_progress_at IS NOT NULL").bind(STATUS.DONE).first()).n;
-/** 深讀時段候選（不含進行中），指定中讀或長讀：重要度高→收藏最早 */
+/** 深讀時段候選（不含進行中）：先看多久沒出現，再依重要度與收藏時間排序 */
 export const listDeepCandidates = async (db, depth, limit = 5) =>
-  (await db.prepare(`SELECT * FROM items WHERE status=? AND ${DEPTH_SQL[depth]} AND in_progress_at IS NULL ORDER BY ${IMP_RANK}, created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
+  (await db.prepare(`SELECT * FROM items WHERE status=? AND ${DEPTH_SQL[depth]} AND in_progress_at IS NULL ORDER BY last_deep_shown_at, ${IMP_RANK}, created_at, id LIMIT ?`).bind(STATUS.DONE, limit).all()).results;
+
+export async function markDeepCandidatesShown(db, ids, shownAt) {
+  if (!ids.length) return;
+  await db.prepare(`UPDATE items SET last_deep_shown_at=? WHERE id IN (${ids.map(() => "?").join(",")})`).bind(shownAt, ...ids).run();
+}
 const MANUAL_EDITED = "EXISTS (SELECT 1 FROM events e WHERE e.item_id=items.id AND e.type IN ('depth_changed','edited'))";
 /**
  * /sort 的處理對象（已歸檔，舊→新）：

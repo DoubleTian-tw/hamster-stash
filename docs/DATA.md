@@ -6,7 +6,7 @@
 | 中文值（D1） | 程式常數 | Notion「狀態」值 | 說明 |
 |---|---|---|---|
 | `未摘要` | `STATUS.UNSUMMARIZED` | 不寫入 | 剛建立、抓取失敗或 Gemini 失敗 |
-| `待確認` | `STATUS.PENDING` | 不寫入 | 摘要完成，等待選標籤與重要度 |
+| `待確認` | `STATUS.PENDING` | 不寫入 | 摘要完成，可確認選項或取消，符合條件時由每日排程歸檔 |
 | `已歸檔` | `STATUS.DONE` | `已歸檔` | 已寫入 Notion，等同「待閱讀」 |
 | `閱讀完畢` | `STATUS.READ` | `閱讀完畢` | 已讀完，不再進入每日推播與 `/read` |
 | `已放生` | `STATUS.RELEASED` | `放生` | 從已歸檔放生（不想讀了），不再進入每日推播與 `/read`；可從 `/read` 救回 |
@@ -22,11 +22,11 @@
 - **內容類型（`CONTENT_TYPES` in `src/estimate.js`，6 類）**：`新聞資訊`、`資源清單`、`工具教學`、`工具介紹`、`概念課程`、`觀點心得`。
 - **在乎清單（`CARE_LIST` in `src/profile.js`）**：高／中／低三級的主題常數，給 LLM 判重要度；第二批多人時改存 users 表。
 - **事件類型（`EVENT` in `src/db.js`）**：`saved`（新收藏或重新收藏已取消的連結）、`archived`（寫入 Notion 成功）、`pushed`（每日推播送出，每則一筆）、`done`（看完）、`released`（放生）、`snoozed`（下次再說）、`revived`（從已放生／閱讀完畢回到已歸檔）、`summarize_call`（每次呼叫 Gemini 前記一筆，含失敗；`/sort` 每則也記一筆）、`picked`（深讀挑成進行中）、`depth_changed`（切換時長，含編輯面板與確認卡）、`edited`（單篇編輯重要度或分類，或在確認卡改了重要度；`/sort all` 不覆蓋這類項目的重要度）
-- **事件來源（`SOURCE` in `src/db.js`）**：`daily`（每日推播卡）、`read`（`/read` 卡與已放生清單）、`manual`（使用者在聊天中收藏／歸檔／觸發摘要，或在 Notion 手動改狀態後經同步偵測）、`weekly`（保留給週彙整互動，尚未使用）、`deep`（深讀時段的卡片與按鈕）
+- **事件來源（`SOURCE` in `src/db.js`）**：`daily`（每日推播卡與自動歸檔）、`read`（`/read` 卡與已放生清單）、`manual`（使用者在聊天中收藏／歸檔／觸發摘要，或在 Notion 手動改狀態後經同步偵測）、`weekly`（保留給週彙整互動，尚未使用）、`deep`（深讀時段的卡片與按鈕）
 
 ---
 
-## 2. D1 資料表結構（目前生效至 `0011_item_author.sql`）
+## 2. D1 資料表結構（目前生效至 `0012_archive_and_deep_rotation.sql`）
 
 ### 2.1 `items`（收藏主表）
 | 欄位 | 型別 | 預設／約束 | 用途 |
@@ -68,7 +68,9 @@
 | `importance_reason` | TEXT | | LLM 給重要度的一句話理由；使用者改重要度時清空（`0008`） |
 | `importance_prev` | TEXT | | `/sort` 重判重要度前的舊值，可還原：`UPDATE items SET importance=importance_prev WHERE importance_prev IS NOT NULL`（`0008`） |
 | `courses_json` | TEXT | | 第一次按「📚 挑課」時拆出的課程清單（JSON：`[{name, summary}]`，摘要 ≤30 字、無連結）；NULL＝還沒拆過，拆出空清單時不寫入（`0009`） |
-| `created_at` | TEXT | NOT NULL | 建立時間（ISO 8601 UTC） |
+| `archive_started_at` | TEXT | | 開始歸檔的 ISO 時間，手動收下與每日自動歸檔共用。5 分鐘後可重新取得歸檔權，成功或失敗時清空（`0011`） |
+| `last_deep_shown_at` | TEXT | | 最近一次以深讀候選出現在已送出的訊息中的 ISO 時間，NULL 表示尚未出現（`0011`） |
+| `created_at` | TEXT | NOT NULL | 建立時間（ISO 8601 UTC），每日排程以此判斷待確認是否超過 12 小時 |
 
 - **索引**：`idx_items_status_created (status, created_at)`、`idx_items_url_norm (url_norm)`、`idx_items_bot_message (chat_id, bot_message_id)`。
 

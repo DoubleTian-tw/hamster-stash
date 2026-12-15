@@ -258,7 +258,8 @@ const msg = {
   summaryAuthor: (author) => `作者／帳號：${author}`,
 
   // 歸檔
-  archiveFail: (why) => `寫入 Notion 失敗了${why}（資料還保留在待確認，沒有遺失）。請檢查 Notion 設定後，再按一次「✅ 收下」重試。`,
+  archiveFail: (why) => `寫入 Notion 失敗了${why}（資料還保留在待確認，沒有遺失）。檢查 Notion 設定後，可再按「✅ 收下」重試，也可用 /pending 重開確認卡。`,
+  archiving: "這筆正在收進倉庫，稍等一下。",
   archivedInfo: (tag, importance, depth, note) => `標籤：${tag}　重要度：${importance}　時長：${depth}${note}`,
   archivedDropped: (names) => `\n（Notion 資料庫沒有「${names}」欄位，已略過、只存在 Bot 內；要同步請在 Notion 手動新增）`,
 
@@ -266,6 +267,7 @@ const msg = {
   summaryTruncated: "⚠️ 原文被截斷，可能不完整",
   summaryIncomplete: "內容看起來不完整。請優先貼上原文文字：回覆這則訊息，或用 /save 內容 選這則收藏。複製不到時，可以回覆這則訊息傳截圖。",
   summaryAccept: "標籤、重要度與時長都幫你預選好了，沒問題直接按「✅ 收下」；想改就點選後再收下。",
+  summaryAutoArchive: "待確認超過 12 小時，早上 8 點會自動收進倉庫。想略過，可以先按「🗑 不收藏」。",
   pickFirst: "請先選好標籤與重要度，再按「✅ 收下」",
   // 時長與重要度一行：⏱ 約 N 分鐘・短讀｜重要度：高（理由）；缺的部分略過
   metaTime: (min, label) => `⏱ 約 ${min} 分鐘・${label}`,

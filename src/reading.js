@@ -177,6 +177,7 @@ export async function pushDeepSession(env, d) {
   const [inProgress, mid, long, learning] = await Promise.all([db.listInProgress(env.DB), db.listDeepCandidates(env.DB, DEPTH.MID, DEEP_LIST), db.listDeepCandidates(env.DB, DEPTH.LONG, DEEP_LIST), db.listLearning(env.DB, db.LEARN_DEEP_MAX)]);
   if (!inProgress.length && !mid.length && !long.length && !learning.length) return;
   await d.tg.sendMessage(ownerId(env), formatDeepSession(inProgress, mid, long, new Date(), learning), { reply_markup: deepSessionKeyboard(inProgress, mid, long, learning) });
+  await db.markDeepCandidatesShown(env.DB, [...mid, ...long].map((it) => it.id), new Date().toISOString());
 }
 
 /** 每日推播：同步 → 取最多 3 則 → 一則訊息送出 → 舊推播卡失效、記 last_pushed_at／push_message_id／pushed 事件。沒有待閱讀就不發。 */
@@ -548,7 +549,7 @@ export async function handleReadingCallback(kind, arg, arg2, cb, env, d, arg3) {
   if (kind === "ex") return closeEdit(item, arg2, cb, env, d, chat, msgId);
   if (kind === "eu") return stageEdit(item, arg2, arg3, cb, env, d, chat, msgId);
   if (kind === "ev") return saveEdit(item, arg2, arg3, cb, env, d, chat, msgId);
-  // sk：只在該則目前的推播卡上有效；只更新 last_pushed_at（排到同級最後），不補推下一則
+  // sk：只在該則目前的推播卡上有效；只更新 last_pushed_at（排到較久沒推過的項目後面），不補推下一則
   if (item.push_message_id !== msgId) return void (await d.tg.answerCallback(cb.id, M.pushExpired));
   await db.update(env.DB, item.id, { last_pushed_at: new Date().toISOString(), push_message_id: null });
   await logEvent(env, item.id, EVENT.SNOOZED, SOURCE.DAILY);

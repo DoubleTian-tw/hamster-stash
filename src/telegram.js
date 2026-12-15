@@ -121,7 +121,7 @@ export function formatSummary(item, r, opener) {
   const kp = parseArr(item.key_points).slice(0, 3);
   if (kp.length) lines.push("", ...kp.map((p) => `• ${noCmd(p)}`));
   if (r?.needsScreenshot) lines.push("", M.summaryIncomplete);
-  lines.push("", metaLine(item), "", M.summaryAccept);
+  lines.push("", metaLine(item), "", M.summaryAccept, M.summaryAutoArchive);
   return lines.join("\n");
 }
 

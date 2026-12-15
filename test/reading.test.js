@@ -26,7 +26,7 @@ const setup = () => { const db = makeDb(), d = makeDeps(); d.answers = []; d.tg.
 afterEach(() => vi.unstubAllGlobals());
 
 describe("排序與推播", () => {
-  it("重要度 → 最久沒推過 → 最早收藏", async () => {
+  it("最久沒推過 → 重要度 → 最早收藏", async () => {
     const db = makeDb();
     const lowOld = add(db, { imp: "低", at: "2025-01-01T00:00:00Z" });
     const midPushed = add(db, { imp: "中", pushed: "2026-02-01T00:00:00Z", at: "2025-01-01T00:00:00Z" });
@@ -35,7 +35,19 @@ describe("排序與推播", () => {
     const highA = add(db, { imp: "高", pushed: "2026-04-01T00:00:00Z", at: "2026-01-01T00:00:00Z" });
     const order = [];
     for (let i = 0; i < 5; i++) { const it = await dbm.nextToRead(db); order.push(it.id); db.raw.prepare("UPDATE items SET status='閱讀完畢' WHERE id=?").run(it.id); }
-    expect(order).toEqual([highA, highB, midNever, midPushed, lowOld]);
+    expect(order).toEqual([midNever, lowOld, midPushed, highA, highB]);
+  });
+  it("三則高重要度先推過後，低重要度的免費課程資源和中重要度項目下一輪會出現", async () => {
+    const { db, d } = setup();
+    const high = Array.from({ length: 3 }, () => add(db, { imp: "高", at: "2026-01-01T00:00:00Z" }));
+    const resource = add(db, { imp: "低", title: "免費課程清單" });
+    db.raw.prepare("UPDATE items SET content_type='資源清單' WHERE id=?").run(resource);
+    const mid = add(db, { imp: "中" });
+    const pushed = (m) => m.extra.reply_markup.inline_keyboard.flat().filter((b) => b.callback_data.startsWith("sk:")).map((b) => b.callback_data);
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    expect(pushed(d.sent[0])).toEqual(high.map((id) => `sk:${id}`));
+    expect(pushed(d.sent[1])).toEqual([mid, resource, high[0]].map((id) => `sk:${id}`));
   });
   it("同重要度同未推過：收藏最早的先", async () => {
     const db = makeDb();
@@ -80,7 +92,7 @@ describe("排序與推播", () => {
   });
   it("沒有待閱讀就不發訊息", async () => {
     const { db, d } = setup();
-    add(db, { status: "閱讀完畢" }); add(db, { status: "待確認" });
+    add(db, { status: "閱讀完畢" }); add(db, { status: "待確認", at: new Date().toISOString() });
     await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
     expect(d.sent).toHaveLength(0);
   });

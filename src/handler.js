@@ -3,17 +3,18 @@ import { summarize, classifyDepth, extractCourses, friendlyGeminiError, TAGS } f
 import { createTelegram, keyboard, pickPhoto, IMPORTANCE, DFROM, formatSummary, metaLine, timeText, pendingMenu, pendingMenuText, linkOf, linkText, clip, safeTitle } from "./telegram.js";
 import { estimateItem, LEVEL_MEDIAN } from "./estimate.js";
 import { COMMAND_LINE, HELP_LINES } from "./commands.js";
-import { COPY, confirmOpen, archived, processing } from "./copy.js";
-import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects, describeNotionError, notionCheck } from "./notion.js";
+import { COPY, confirmOpen, processing } from "./copy.js";
+import { setNotionStatus, syncFromNotion, itemTitle, notionDepthSupported, setNotionDepth, setNotionSelects, notionCheck } from "./notion.js";
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
 import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent } from "./reading.js";
 import { handleLearnCallback, handleLearnReply, showLearn, LEARN_KINDS } from "./learn.js";
+import { archive } from "./archive.js";
 export { notionUrlOf } from "./reading.js";
 
 const { buttons: B, msg: M, persona: P } = COPY;
 
-const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, extractCourses, fetchPage, archive: archiveToNotion, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelects: setNotionSelects, notionCheck });
+const defaultDeps = (env) => ({ tg: createTelegram(env), summarize, classifyDepth, extractCourses, fetchPage, setStatus: setNotionStatus, sync: (e) => syncFromNotion(e, e.DB), depthSupported: notionDepthSupported, setDepth: setNotionDepth, setSelects: setNotionSelects, notionCheck });
 
 const MAX_LINKS = 3;
 export const HINT = M.hint(COMMAND_LINE);
@@ -61,16 +62,26 @@ async function deliver(d, chat, ph, text, extra = {}) {
   return sent;
 }
 
-async function present(env, d, item, r, ph) {
+async function present(env, d, item, r, ph, rawText = null) {
   // 時長由程式依「內容類型＋原文字數」換算；原文被截斷時 LLM 會給 level_override。標籤、重要度、時長都預選 LLM 的建議
   const cur = await db.getItem(env.DB, item.id);
-  const est = estimateItem({ content_type: r.content_type, hands_on_minutes: r.hands_on_minutes, level_override: r.level_override, raw_text: cur?.raw_text ?? item.raw_text });
-  await db.setResult(env.DB, item.id, { ...r, ...est });
+  const est = estimateItem({ content_type: r.content_type, hands_on_minutes: r.hands_on_minutes, level_override: r.level_override, raw_text: rawText ?? cur?.raw_text ?? item.raw_text });
+  if (!(await db.setResult(env.DB, item.id, { ...r, ...est }, rawText))) {
+    return void (await deliver(d, item.chat_id, ph, M.noSupplement));
+  }
   const fresh = await db.getItem(env.DB, item.id);
   const sent = await deliver(d, item.chat_id, ph, formatSummary(fresh, r, confirmOpen()), { reply_markup: keyboard(fresh, TAGS) });
-  // 舊訊息的按鈕失效（callback 也會比對 bot_message_id）
-  if (item.bot_message_id && item.bot_message_id !== sent.message_id) await d.tg.editText(item.chat_id, item.bot_message_id, MOVED).catch(() => {});
-  await db.update(env.DB, item.id, { bot_message_id: sent.message_id });
+  await bindConfirmationCard(env, d, fresh, sent.message_id);
+}
+
+async function bindConfirmationCard(env, d, item, msgId) {
+  if (!(await db.updatePendingCard(env.DB, item.id, item.bot_message_id, { bot_message_id: msgId }))) {
+    await d.tg.editReplyMarkup(item.chat_id, msgId, CLEAR).catch(() => {});
+    return;
+  }
+  if (item.bot_message_id && item.bot_message_id !== msgId) {
+    await d.tg.editText(item.chat_id, item.bot_message_id, MOVED).catch(() => {});
+  }
 }
 
 async function failSummary(env, d, item, why, ph) {
@@ -169,6 +180,7 @@ async function newCollectionFromContent(env, d, { chat, messageId, content, file
 /** 把補充內容綁到待確認或未摘要的項目並重算 */
 async function supplement(env, d, item, { text, fileId }) {
   if (!db.canSupplement(item)) return void (await d.tg.sendMessage(item.chat_id, item.status === db.STATUS.DONE ? NO_SUPPLEMENT_DONE : M.noSupplement));
+  if (db.isArchiving(item)) return void (await d.tg.sendMessage(item.chat_id, M.archiving));
   const combined = [item.raw_text, text && `補充內容：\n${text}`].filter(Boolean).join("\n\n");
   const ph = await startProcessing(d, item.chat_id);
   let image = null;
@@ -178,8 +190,7 @@ async function supplement(env, d, item, { text, fileId }) {
   try {
     const r = await callSummarize(env, d, item.id, combined, image);
     r.needsScreenshot = false; // 已補過，不再追問
-    await db.update(env.DB, item.id, { raw_text: combined });
-    await present(env, d, item, r, ph);
+    await present(env, d, item, r, ph, combined);
   } catch (e) {
     await deliver(d, item.chat_id, ph, `${friendlyGeminiError(e)}\n${M.supplementKeep}`);
   }
@@ -338,43 +349,6 @@ async function sortDepth(env, d, chat, all) {
   await d.tg.sendMessage(chat, clip(lines.join("\n")));
 }
 
-/** 收下：歸檔到 Notion。回傳 true＝已歸檔。msgId＝確認卡訊息（用來互斥與清掉按鈕） */
-async function archive(env, d, item, chat, msgId) {
-  // 連點「收下」只有第一次能歸檔；失敗時把卡片還給使用者重按
-  if (!(await db.claimCard(env.DB, item.id, msgId))) return false;
-  const restore = () => db.update(env.DB, item.id, { bot_message_id: msgId }).catch(() => {});
-  try {
-    // 上線前建立的待確認項目沒有時長：依原文字數換算後補上
-    if (!db.isDepth(item.depth)) {
-      const est = estimateItem({ content_type: item.content_type, hands_on_minutes: item.hands_on_minutes, raw_text: item.raw_text });
-      Object.assign(item, { depth: est.depth, est_minutes: est.est_minutes });
-      await db.update(env.DB, item.id, { depth: est.depth, est_minutes: est.est_minutes, depth_rubric: db.DEPTH_RUBRIC });
-    }
-    let archiveErr = null;
-    const res = await d.archive(env, item).then((r) => r, (e) => ((archiveErr = e), null));
-    if (!res) {
-      // 只回狀態碼與 Notion 點名的屬性名稱（不含 secret）
-      const why = archiveErr?.status ? `（${describeNotionError(archiveErr)}）` : "";
-      console.error(JSON.stringify({ ev: "archive_error", status: archiveErr?.status ?? null, props: archiveErr?.props ?? [] }));
-      await restore();
-      await d.tg.sendMessage(chat, M.archiveFail(why));
-      return false;
-    }
-    const page = typeof res === "string" ? { id: res, url: null } : res;
-    const dropped = page.dropped ?? [];
-    const droppedNote = dropped.length ? M.archivedDropped(dropped.join("」「")) : "";
-    const fields = { status: db.STATUS.DONE, notion_page_id: page.id, notion_url: page.url || `https://www.notion.so/${String(page.id).replace(/-/g, "")}` };
-    await db.update(env.DB, item.id, fields);
-    await logEvent(env, item.id, db.EVENT.ARCHIVED, db.SOURCE.MANUAL);
-    await d.tg.editReplyMarkup(chat, msgId, CLEAR).catch(() => {}); // 確認卡的按鈕收掉，避免再按
-    await d.tg.sendMessage(chat, `${archived()}\n${M.archivedInfo(item.selected_tag, item.importance, timeText(item), droppedNote)}`, { reply_markup: doneButtons({ ...item, ...fields }) });
-    return true;
-  } catch (e) {
-    await restore();
-    throw e;
-  }
-}
-
 async function handleMenuCallback(kind, pid, arg, cb, env, d) {
   const chat = cb.message?.chat?.id, msgId = cb.message?.message_id;
   const pin = await db.getPendingInput(env.DB, Number(pid));
@@ -404,6 +378,7 @@ async function handleRemoveCallback(kind, id, origin, cb, env, d) {
     return void (await d.tg.sendMessage(chat, ARCHIVED_REMOVE, kb ? { reply_markup: { inline_keyboard: [kb.inline_keyboard[0].filter((b) => b.text === B.notion)].filter((r) => r.length) } } : {}));
   }
   if (item.status === db.STATUS.CANCELLED) return void (await d.tg.answerCallback(cb.id, M.alreadyCancelled));
+  if (db.isArchiving(item)) return void (await d.tg.answerCallback(cb.id, M.archiving));
   await d.tg.answerCallback(cb.id);
   if (kind === "rm") {
     return void (await d.tg.sendMessage(chat, M.removeAsk(safeTitle(item), linkText(item)), { reply_markup: { inline_keyboard: [[{ text: B.confirm, callback_data: origin ? `rmy:${item.id}:${origin}` : `rmy:${item.id}` }, { text: B.back, callback_data: `rmn:${item.id}` }]] } }));
@@ -413,7 +388,7 @@ async function handleRemoveCallback(kind, id, origin, cb, env, d) {
     return;
   }
   // rmy：改狀態、不寫 Notion、原訊息改成「已取消收藏」
-  await db.update(env.DB, item.id, { status: db.STATUS.CANCELLED, awaiting_screenshot: 0 });
+  if (!(await db.cancelOpenItem(env.DB, item.id))) return;
   const bye = origin === "l" ? P.removed : P.cancelled; // /remove 清單來的用「移除」，確認卡的「不收藏」用「取消收藏」
   await d.tg.editText(chat, msgId, bye).catch(() => {});
   if (item.bot_message_id && item.bot_message_id !== msgId) await d.tg.editText(chat, item.bot_message_id, bye).catch(() => {});
@@ -425,12 +400,12 @@ async function handlePendingCallback(kind, id, cb, env, d) {
   const item = await db.getItem(env.DB, Number(id));
   if (!item || !chat) return void (await d.tg.answerCallback(cb.id, M.notFoundThis));
   if (SAFE[item.status]) return void (await d.tg.answerCallback(cb.id, SAFE[item.status]));
+  if (db.isArchiving(item)) return void (await d.tg.answerCallback(cb.id, M.archiving));
   if (kind === "pc") {
     if (item.status !== db.STATUS.PENDING) return void (await d.tg.answerCallback(cb.id, M.noSummaryYet));
     await d.tg.answerCallback(cb.id);
     const sent = await d.tg.sendMessage(chat, formatSummary(item, { needsScreenshot: !!item.awaiting_screenshot }), { reply_markup: keyboard(item, TAGS) });
-    if (item.bot_message_id) await d.tg.editText(chat, item.bot_message_id, MOVED).catch(() => {});
-    return void (await db.update(env.DB, item.id, { bot_message_id: sent.message_id }));
+    return bindConfirmationCard(env, d, item, sent.message_id);
   }
   // rs
   if (item.status !== db.STATUS.UNSUMMARIZED) return void (await d.tg.answerCallback(cb.id, M.alreadySummarized));
@@ -468,6 +443,7 @@ async function handleCallback(cb, env, d) {
   if (item.status === db.STATUS.READ) return void (await d.tg.answerCallback(cb.id, SAFE[db.STATUS.READ]));
   if (item.status === db.STATUS.RELEASED) return void (await d.tg.answerCallback(cb.id, SAFE[db.STATUS.RELEASED]));
   if (item.status !== db.STATUS.PENDING) return void (await d.tg.answerCallback(cb.id));
+  if (db.isArchiving(item)) return void (await d.tg.answerCallback(cb.id, M.archiving));
   if (item.bot_message_id !== msgId) return void (await d.tg.answerCallback(cb.id, M.cardStale));
 
   if (kind === "more") {
@@ -480,7 +456,9 @@ async function handleCallback(cb, env, d) {
     if (!depth) return void (await d.tg.answerCallback(cb.id));
     if (db.depthOf(item) !== depth) {
       Object.assign(item, { depth, est_minutes: LEVEL_MEDIAN[depth] }); // 手動指定等級：分鐘改為該級中位數，數字與等級才對得上
-      await db.update(env.DB, item.id, { depth, est_minutes: item.est_minutes, depth_rubric: db.DEPTH_RUBRIC });
+      if (!(await db.updatePendingCard(env.DB, item.id, msgId, { depth, est_minutes: item.est_minutes, depth_rubric: db.DEPTH_RUBRIC }))) {
+        return void (await d.tg.answerCallback(cb.id, M.cardStale));
+      }
       await logEvent(env, item.id, db.EVENT.DEPTH_CHANGED, db.SOURCE.MANUAL);
     }
     await redrawCard(cb, item, d, chat, msgId);
@@ -491,16 +469,20 @@ async function handleCallback(cb, env, d) {
     if (item.importance !== b) {
       item.importance = b;
       item.importance_reason = null; // LLM 的理由是對它自己的建議說的，改了就不再顯示
-      await db.update(env.DB, item.id, { importance: b, importance_reason: null });
+      if (!(await db.updatePendingCard(env.DB, item.id, msgId, { importance: b, importance_reason: null }))) {
+        return void (await d.tg.answerCallback(cb.id, M.cardStale));
+      }
       await logEvent(env, item.id, db.EVENT.EDITED, db.SOURCE.MANUAL); // owner 手改過的重要度，/sort all 不覆蓋
     }
   } else if (kind === "ok") {
     if (!item.selected_tag || !item.importance) return void (await d.tg.answerCallback(cb.id, M.pickFirst));
     await d.tg.answerCallback(cb.id);
-    await archive(env, d, item, chat, msgId);
+    await archive(env, d, item.id, { msgId });
     return;
   } else return void (await d.tg.answerCallback(cb.id));
-  if (kind === "t") await db.update(env.DB, item.id, { selected_tag: item.selected_tag });
+  if (kind === "t" && !(await db.updatePendingCard(env.DB, item.id, msgId, { selected_tag: item.selected_tag }))) {
+    return void (await d.tg.answerCallback(cb.id, M.cardStale));
+  }
   await redrawCard(cb, item, d, chat, msgId);
   await d.tg.answerCallback(cb.id);
 }
