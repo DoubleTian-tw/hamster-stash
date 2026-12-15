@@ -141,6 +141,7 @@ const persona = {
   learnAskUrl: "（遞出紙條）把課程連結貼給我，回覆這則訊息就好，要 http 或 https 開頭。",
   learnManualSaved: (name) => `（寫進小本本）記下了：${name}。想補摘要或連結，點下面。`,
   learnDupAsk: (name, status) => `（歪頭）小本本裡已經有「${name}」了，目前狀態：${status}。還要再存一筆嗎？`,
+  learnFieldGot: (label) => `（點點頭）${label}記下了，還沒寫進收藏庫。看下面的面板，沒問題就按「💾 儲存」。`,
   learnManualCancelled: "（收起筆）好，這門不加了。",
 
   // ⑥ 邊界與錯誤

@@ -245,9 +245,9 @@ export function checkUrl(text) {
 }
 
 const FIELDS = {
-  n: { key: "name", check: checkName, ask: P.learnAskNewName, hold: "課名" },
-  s: { key: "summary", check: checkSummary, ask: P.learnAskSummary, hold: "30 字內的摘要" },
-  u: { key: "url", check: checkUrl, ask: P.learnAskUrl, hold: "https://…" },
+  n: { key: "name", label: "名稱", check: checkName, ask: P.learnAskNewName, hold: "課名" },
+  s: { key: "summary", label: "摘要", check: checkSummary, ask: P.learnAskSummary, hold: "30 字內的摘要" },
+  u: { key: "url", label: "連結", check: checkUrl, ask: P.learnAskUrl, hold: "https://…" },
 };
 
 /** 送一則「請回覆這則訊息」的提示（force_reply），並記下它的 id：之後只有回覆這則才算數 */
@@ -272,6 +272,21 @@ function panelKeyboard(draft) {
   return { inline_keyboard: rows };
 }
 const redrawPanel = (d, chat, draft, msgId = draft.panel) => d.tg.editText(chat, msgId, panelText(draft), panelKeyboard(draft)).catch(() => {});
+
+/** 把面板重送到聊天室最下面（使用者剛回覆完，面板不該還留在上面默默改），舊面板刪掉；刪不掉就改成「已移到下方」並收掉按鈕 */
+async function repostPanel(env, d, chat, draft) {
+  const old = draft.panel;
+  const sent = await d.tg.sendMessage(chat, panelText(draft), { reply_markup: panelKeyboard(draft) });
+  draft.panel = sent?.message_id ?? old;
+  await db.saveLearnDraft(env.DB, draft);
+  if (!old || old === draft.panel) return;
+  try {
+    if (!d.tg.deleteMessage) throw new Error("no delete");
+    await d.tg.deleteMessage(chat, old);
+  } catch {
+    await d.tg.editText(chat, old, M.moved, CLEAR).catch(() => {});
+  }
+}
 
 /** lm：按「➕ 自己加」（lm:0）或「✏️ 補一門」（lm:<收藏 id>）→ 請使用者回覆課名 */
 async function startAdd(srcId, cb, env, d, chat) {
@@ -312,8 +327,8 @@ export async function handleLearnReply(draft, text, env, d, chat) {
   Object.assign(draft, { field: null, prompt: 0 });
   if (draft.mode === "add") return finishAdd(env, d, chat, draft, r.value);
   draft[f.key] = r.value;
-  await db.saveLearnDraft(env.DB, draft);
-  await redrawPanel(d, chat, draft);
+  await d.tg.sendMessage(chat, P.learnFieldGot(f.label)); // 先回一句，讓使用者知道收到了
+  await repostPanel(env, d, chat, draft);
 }
 
 /** le：詳情的「✏️ 編輯」（le:<課 id>:<頁>）或存好卡上的「＋摘要／＋連結」（le:<課 id>:0:s／u）→ 原地換成編輯面板 */
