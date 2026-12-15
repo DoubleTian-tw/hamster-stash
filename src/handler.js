@@ -8,7 +8,7 @@ import { archiveToNotion, setNotionStatus, syncFromNotion, itemTitle, notionDept
 import { pushDigest } from "./digest.js";
 import * as db from "./db.js";
 import { doneButtons, handleReadingCallback, handleReadCommand, safeSync, logEvent } from "./reading.js";
-import { handleLearnCallback, showLearn, LEARN_KINDS } from "./learn.js";
+import { handleLearnCallback, handleLearnReply, showLearn, LEARN_KINDS } from "./learn.js";
 export { notionUrlOf } from "./reading.js";
 
 const { buttons: B, msg: M, persona: P } = COPY;
@@ -247,6 +247,10 @@ async function handleMessage(msg, env, d) {
     }
     return void (await d.tg.sendMessage(chat, `${M.unknownCommand}\n\n${HELP}`));
   }
+
+  // 回覆「/learn 手動新增／編輯」的提示訊息：這則文字是課名、摘要或連結，不是新收藏
+  const draft = replied ? await db.findLearnDraftByPrompt(env.DB, chat, replied.message_id) : null;
+  if (draft) return handleLearnReply(draft, text, env, d, chat);
 
   const urls = extractUrls(text);
   if (urls.length) {

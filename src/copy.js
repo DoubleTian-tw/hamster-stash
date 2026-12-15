@@ -124,16 +124,24 @@ const persona = {
 
   // 學習收藏庫（/learn）
   learnPick: "（攤開小本本）這篇裡你想學哪幾門？點一下勾選，選好按「存入」：",
-  learnNoCourses: "（翻了翻）這篇我拆不出一門一門的課，可能內容沒抓完整，先回原文挑吧。",
+  learnNoCourses: "（翻了翻）這篇我拆不出一門一門的課，可能內容沒抓完整。你可以自己補一門，或先回原文挑。",
   learnSaved: (n, skipped) => (Number(n) > 0
     ? `（收進小本本）存了 ${n} 門，打 /learn 就能翻${Number(skipped) > 0 ? `；另外 ${skipped} 門之前就存過，略過` : ""}。`
     : "（翻翻小本本）這幾門之前都存過了，沒有新增。"),
   learnOpen: "（翻開小本本）想學的課都在這，點一門看詳情：",
-  learnEmpty: "（探頭看小本本）收藏庫還是空的。資源清單類的短讀卡上有「📚 挑課」，勾想學的課存進來。",
+  learnEmpty: "（探頭看小本本）收藏庫還是空的。資源清單類的短讀卡上有「📚 挑課」，勾想學的課存進來；也能按下面「➕ 自己加」自己寫一門。",
   learnStarted: "（捲起袖子）開學囉，這門會出現在深讀時段的「📚 學習中」。",
   learnFinished: "（蓋章）學完一門，從清單畢業了。",
   learnRemoved: "（劃掉）這門先移除，小本本清爽一點。",
   learnCancelled: "（收起小本本）好，這篇先不挑。",
+  // 手動新增與編輯：提示都要「回覆這則訊息」才算數
+  learnAskName: "（遞出小本本）想加哪一門課？回覆這則訊息，寫下課名就好。",
+  learnAskNewName: "（遞出小本本）想改成什麼名字？回覆這則訊息，寫下新的課名就好。",
+  learnAskSummary: "（拿起筆）這門課一句話怎麼說？回覆這則訊息，30 字內就好。",
+  learnAskUrl: "（遞出紙條）把課程連結貼給我，回覆這則訊息就好，要 http 或 https 開頭。",
+  learnManualSaved: (name) => `（寫進小本本）記下了：${name}。想補摘要或連結，點下面。`,
+  learnDupAsk: (name, status) => `（歪頭）小本本裡已經有「${name}」了，目前狀態：${status}。還要再存一筆嗎？`,
+  learnManualCancelled: "（收起筆）好，這門不加了。",
 
   // ⑥ 邊界與錯誤
   quota: "（頰囊塞滿了）今天的整理額度用完了，先休息一下，明天再繼續囤！",
@@ -184,6 +192,17 @@ const buttons = {
   learnRemove: "🗑 移除",
   learnBack: "⬅️ 回收藏庫",
   learnSeeAll: "📚 看收藏庫",
+  learnAddSelf: "➕ 自己加",
+  learnAddOne: "✏️ 補一門",
+  learnAddSummary: "＋摘要",
+  learnAddUrl: "＋連結",
+  learnEdit: "✏️ 編輯",
+  learnEditName: "✏️ 改名稱",
+  learnEditSummary: "✏️ 改摘要",
+  learnEditUrl: "✏️ 改連結",
+  learnClearSummary: "🧹 清掉摘要",
+  learnClearUrl: "🧹 清掉連結",
+  learnDupSave: "還是存",
 };
 
 // ───────────── 指令清單（選單與 /help 的唯一來源，commands.js 由此產生） ─────────────
@@ -193,7 +212,7 @@ const commands = [
   { command: "save", usage: "內容", menu: "補內容或存純文字", help: "補內容給待補的收藏，或存成新收藏" },
   { command: "remove", menu: "移除待確認的項目", help: "移除待確認或未摘要的項目" },
   { command: "read", menu: "閱讀收藏", help: "選短讀／中讀／長讀與重要度挑一則來讀，或救回放生的收藏；每天 08:00 也會推 3 則短讀" },
-  { command: "learn", menu: "學習收藏庫", help: "看挑進收藏庫的課，可開始學、學完了或移除；開始學的課會出現在深讀時段" },
+  { command: "learn", menu: "學習收藏庫", help: "看挑進收藏庫的課，可自己加課、編輯名稱／摘要／連結，也能開始學、學完了或移除；開始學的課會出現在深讀時段" },
   { command: "weekly", menu: "查看每週彙整", help: "手動查看每週彙整" },
   { command: "help", menu: "使用說明", help: "顯示這份說明" },
 ];
@@ -202,7 +221,7 @@ const commands = [
 
 const msg = {
   hint: (commandLine) => `我只收藏連結喔。把貼文分享給我或貼上連結；要補內容或存純文字，請用 /save 內容。\n\n${commandLine}`,
-  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，標籤、重要度與時長都幫你預選好，按「✅ 收下」就歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖\n• 資源清單類（例如免費課程目錄）的卡片上有「📚 挑課」，勾想學的課存進 /learn 收藏庫",
+  helpTips: "• 分享或貼上連結（IG／Threads／FB 皆可，一次最多 3 個）→ 自動整理摘要，標籤、重要度與時長都幫你預選好，按「✅ 收下」就歸檔\n• 內容不完整時：用 /save 內容 貼上原文，或「回覆」那則收藏訊息貼文字／傳截圖\n• 資源清單類（例如免費課程目錄）的卡片上有「📚 挑課」，勾想學的課存進 /learn 收藏庫；也能在 /learn 按「➕ 自己加」自己寫一門",
   unknownCommand: "不認識這個指令。",
   moved: "已移到下方（請用最新的那張卡）",
   safe: { 已歸檔: "這筆已經歸檔了", 已取消: "這筆已取消收藏", 閱讀完畢: "這筆已經讀完了", 已放生: "這筆已經放生了" },
@@ -336,6 +355,16 @@ const msg = {
   learnRemoveAsk: (name) => `確定從收藏庫移除這門課？\n${name}`,
   learnGone: "這門課已經不在收藏庫了",
   learnSourceGone: "來源文章已不在了",
+  learnUrl: (url) => `🔗 課程連結：${url}`,
+  learnNone: "（沒有）",
+  learnEditHead: "✏️ 編輯中：改好按「💾 儲存」才會寫進收藏庫，按「取消」就維持原樣。",
+  learnEditBody: (name, summary, url) => `名稱：${name}\n摘要：${summary}\n連結：${url}`,
+  learnDraftGone: "這個面板已失效，請重新操作",
+  learnNameEmpty: "課名不能是空的，請再回覆這則訊息一次。",
+  learnNameTooLong: (max, n) => `課名最多 ${max} 字，這個有 ${n} 字，請縮短後再回覆這則訊息。`,
+  learnNameHasUrl: "課名請只寫名稱，連結等存好後按「＋連結」補。請再回覆這則訊息一次。",
+  learnSummaryTooLong: (max, n) => `摘要最多 ${max} 字，這個有 ${n} 字，請縮短後再回覆這則訊息。`,
+  learnUrlBad: "連結要是 http 或 https 開頭的完整網址（中間不能有空白），請再回覆這則訊息一次。",
   learnDeepHead: (max) => `📚 學習中（你按過「開始學」的課，最多 ${max} 門，點課名看詳情）`,
 
   // 每週彙整

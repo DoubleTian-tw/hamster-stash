@@ -26,7 +26,7 @@
 
 ---
 
-## 2. D1 資料表結構（目前生效至 `0009_learn.sql`）
+## 2. D1 資料表結構（目前生效至 `0010_learn_manual.sql`）
 
 ### 2.1 `items`（收藏主表）
 | 欄位 | 型別 | 預設／約束 | 用途 |
@@ -76,9 +76,9 @@
 |---|---|---|---|
 | `id` | INTEGER | PK AUTOINCREMENT | 暫存 ID（選單 callback 用） |
 | `chat_id` | INTEGER | NOT NULL | Telegram 對話 ID |
-| `message_id` | INTEGER | NOT NULL | 使用者訊息 ID |
-| `kind` | TEXT | NOT NULL | `text` 或 `photo` |
-| `content` | TEXT | | 補充文字或圖片說明 |
+| `message_id` | INTEGER | NOT NULL | 使用者訊息 ID；`learn_draft` 時是「正在等使用者回覆的提示訊息」ID（0＝沒在等），回覆那則才算數 |
+| `kind` | TEXT | NOT NULL | `text` 或 `photo`；`learn_draft`＝/learn 手動新增與編輯進行中的暫存（見 §2.4） |
+| `content` | TEXT | | 補充文字或圖片說明；`learn_draft` 時是 JSON（`mode` add／edit／dup、來源 `src`、課 `learnId`、暫存的 `name`／`summary`／`url`、面板訊息 `panel`、等回覆的欄位 `field`） |
 | `file_id` | TEXT | | Telegram 照片 file_id（取 ≤1280px） |
 | `created_at` | TEXT | NOT NULL | 建立時間；週日排程清除超過 7 天紀錄 |
 
@@ -96,21 +96,24 @@
 - **用途**：週彙整「短讀有下文率」（近 7 天短讀項目的 `done`＋`released` ÷ 近 7 天新增短讀則數）、深讀時段統計（`picked`＋`source=deep` 依台灣日期分組）與「待讀量比上週增減」（新增 − `done` − `released` ＋ `revived`）；`/read` 已放生清單依最近 `released` 事件排序；`summarize_call` 供估算 Gemini 免費層用量。
 - Notion 同步造成的狀態變更記 `source=manual`；`已取消` 經同步還原屬修正誤判，不記事件。
 
-### 2.4 `learn_items`（學習收藏庫，`0009`）
-資源清單類收藏裡「想學的課」，一門一筆；只存 D1、不同步 Notion、不存課程連結（連結回 `source_item_id` 的原文章看）。
+### 2.4 `learn_items`（學習收藏庫，`0009`、`0010`）
+資源清單類收藏裡「想學的課」，一門一筆；只存 D1、不同步 Notion。可選的課程自己的連結放 `url`（`0010`）；來源文章的連結回 `source_item_id` 的原文章看。
 | 欄位 | 型別 | 預設／約束 | 用途 |
 |---|---|---|---|
 | `id` | INTEGER | PK AUTOINCREMENT | 課程 ID（`/learn` 按鈕 callback 用） |
 | `chat_id` | INTEGER | NOT NULL | Telegram 對話 ID |
-| `source_item_id` | INTEGER | REFERENCES items(id) | 來自哪篇收藏（詳情顯示來源標題與原文章連結） |
+| `source_item_id` | INTEGER | REFERENCES items(id)，可為 NULL | 來自哪篇收藏（詳情顯示來源標題與原文章連結）；從 /learn「➕ 自己加」手動新增的課沒有來源，存 NULL（`0009` 起本來就可為空） |
 | `name` | TEXT | NOT NULL | 課程名稱（沿用原文，已去連結） |
-| `summary` | TEXT | | 30 字內摘要（程式端強制截斷、去連結） |
+| `summary` | TEXT | | 30 字內摘要（AI 拆的由程式端截斷、去連結；手動輸入超過 30 字不收，請使用者縮短）；可清成 NULL |
+| `url` | TEXT | | 課程自己的連結（`0010`，選填）：只收 http／https 完整網址、≤500 字；可清成 NULL |
+| `manual` | INTEGER | NOT NULL DEFAULT 0 | `0010`：1＝使用者手動新增或編輯存檔過的課（不受下方同篇同名唯一限制）；AI 挑課存入為 0 |
 | `status` | TEXT | NOT NULL DEFAULT `'待學'` | `待學`／`學習中`／`學完`（`LEARN` in `src/db.js`）；「移除」直接刪列 |
 | `created_at` | TEXT | NOT NULL | 存入時間 |
 | `started_at` | TEXT | | 按「開始學」的時間；`學習中` 的課依此排序進深讀時段 |
 | `done_at` | TEXT | | 按「學完了」的時間 |
 
-- **索引**：`idx_learn_source_name (source_item_id, name)` UNIQUE（同一篇來源裡同名的課只存一筆，重複存入以 `INSERT OR IGNORE` 略過）、`idx_learn_status (status, created_at)`。
+- **索引**：`idx_learn_source_name (source_item_id, name)` UNIQUE，且只限 `manual = 0`（`0010` 起改為部分索引）：AI 挑課存入時同一篇來源裡同名的課只存一筆，重複存入略過（程式先比對已存課名，連點時再由索引擋）；手動新增選了「還是存」的同名課（`manual = 1`）可並存、不受限。`idx_learn_status (status, created_at)`。
+- **手動新增／編輯暫存**：進行中的輸入放 `pending_inputs`（`kind='learn_draft'`），存檔、取消、還是存時才取走（只有第一個請求取得到，連點不會寫兩筆）；沒按完的暫存由週日排程隨 7 天清除。編輯按「儲存」才 `UPDATE learn_items`（`name`、`summary`、`url`，並標 `manual=1`），取消則完全不動。同名提醒比對整個收藏庫（含學完、不分大小寫）的 `name`。
 - **清單**：`/learn` 列 `待學`＋`學習中`（學習中在前，每頁 5 筆）；深讀時段「📚 學習中」列 `status='學習中'` 最多 5 筆，不算進 `items` 的「進行中上限 2」。
 - 目前不寫 `events`；拆課的 Gemini 呼叫記一筆 `summarize_call`（`source=manual`）。
 

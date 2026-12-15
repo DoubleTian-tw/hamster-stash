@@ -238,11 +238,13 @@ export async function learnNamesOf(db, source_item_id) {
   return new Set((await db.prepare("SELECT name FROM learn_items WHERE source_item_id=?").bind(source_item_id).all()).results.map((r) => r.name));
 }
 
-/** 存入勾選的課；同一篇來源裡同名的略過。回傳 { added, skipped } */
+/** 存入勾選的課；同一篇來源裡同名的略過（含手動新增的）。回傳 { added, skipped } */
 export async function addLearnItems(db, chat_id, source_item_id, courses) {
   let added = 0;
   const now = new Date().toISOString();
+  const have = await learnNamesOf(db, source_item_id);
   for (const c of courses) {
+    if (have.has(c.name)) continue;
     const r = await db.prepare("INSERT OR IGNORE INTO learn_items (chat_id,source_item_id,name,summary,status,created_at) VALUES (?,?,?,?,?,?)")
       .bind(chat_id, source_item_id, c.name, c.summary ?? null, LEARN.TODO, now).run();
     if (r.meta?.changes) added++;
@@ -272,3 +274,50 @@ export async function setLearnStatus(db, id, status) {
   else await db.prepare("UPDATE learn_items SET status=? WHERE id=?").bind(status, id).run();
 }
 export const deleteLearn = (db, id) => db.prepare("DELETE FROM learn_items WHERE id=?").bind(id).run();
+
+// ---- 學習收藏庫：手動新增與編輯 ----
+/** 手動輸入的課名長度上限（超過就請使用者縮短，不默默截斷） */
+export const LEARN_NAME_MAX = 60;
+/** 課程連結長度上限 */
+export const LEARN_URL_MAX = 500;
+/** 手動新增／編輯進行中的暫存（放在 pending_inputs，message_id 欄位存「正在等回覆的提示訊息」的 id，0＝沒在等） */
+export const LEARN_DRAFT = "learn_draft";
+
+/** 手動新增一門課（source_item_id 可為 null＝沒有來源文章）。回傳新課的 id */
+export async function addLearnManual(db, chat_id, { source_item_id = null, name, summary = null, url = null }) {
+  const r = await db.prepare("INSERT INTO learn_items (chat_id,source_item_id,name,summary,url,manual,status,created_at) VALUES (?,?,?,?,?,1,?,?)")
+    .bind(chat_id, source_item_id, name, summary || null, url || null, LEARN.TODO, new Date().toISOString()).run();
+  return r.meta?.last_row_id;
+}
+
+/** 整個收藏庫（含學完）裡同名的課（不分大小寫）；沒有回 null */
+export const findLearnByName = (db, name) =>
+  db.prepare("SELECT id, name, status FROM learn_items WHERE name=? COLLATE NOCASE ORDER BY id LIMIT 1").bind(name).first();
+
+/** 編輯存檔：空字串的摘要、連結存成 NULL；改過的課標成 manual（不受 AI 挑課的同名唯一限制） */
+export const updateLearn = (db, id, { name, summary, url }) =>
+  db.prepare("UPDATE learn_items SET name=?, summary=?, url=?, manual=1 WHERE id=?").bind(name, summary || null, url || null, id).run();
+
+const draftOf = (row) => {
+  if (!row || row.kind !== LEARN_DRAFT) return null;
+  try { return { ...JSON.parse(row.content), id: row.id, prompt: row.message_id }; } catch { return null; }
+};
+export async function createLearnDraft(db, chat_id, data) {
+  const id = await addPendingInput(db, { chat_id, message_id: 0, kind: LEARN_DRAFT, content: JSON.stringify(data) });
+  return { ...data, id, prompt: 0 };
+}
+export const getLearnDraft = async (db, id) => draftOf(await getPendingInput(db, id));
+/** 以「正在等回覆的提示訊息」id 找暫存（使用者回覆那則提示時用） */
+export const findLearnDraftByPrompt = async (db, chat_id, mid) =>
+  draftOf(await db.prepare("SELECT * FROM pending_inputs WHERE chat_id=? AND kind=? AND message_id=?").bind(chat_id, LEARN_DRAFT, mid).first());
+export async function saveLearnDraft(db, draft) {
+  const { id, prompt, ...data } = draft;
+  await db.prepare("UPDATE pending_inputs SET content=?, message_id=? WHERE id=? AND kind=?").bind(JSON.stringify(data), prompt || 0, id, LEARN_DRAFT).run();
+}
+/** 取走暫存（存檔、取消、還是存用）：只有第一次能取到，連點兩下不會寫兩筆 */
+export async function takeLearnDraft(db, id) {
+  const draft = await getLearnDraft(db, id);
+  if (!draft) return null;
+  const r = await db.prepare("DELETE FROM pending_inputs WHERE id=? AND kind=?").bind(id, LEARN_DRAFT).run();
+  return r.meta?.changes ? draft : null;
+}

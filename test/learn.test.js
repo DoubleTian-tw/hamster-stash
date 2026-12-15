@@ -212,12 +212,13 @@ describe("挑課面板：先選再存", () => {
     await press(empty, `lc:${a}`);
     expect(empty.d.extract).not.toHaveBeenCalled();
     expect(empty.d.sent.map((m) => m.text)).toEqual([COPY.persona.learnNoCourses]);
+    expect(btns(empty.d.sent[0].extra.reply_markup).map((x) => x.callback_data)).toEqual([`lm:${a}`]);
 
     const none = setup([]);
     const b = add(none.db);
     await press(none, `lc:${b}`);
     expect(none.d.sent.map((m) => m.text)).toEqual([COPY.persona.learnNoCourses]);
-    expect(none.d.sent[0].extra?.reply_markup).toBeUndefined();
+    expect(btns(none.d.sent[0].extra.reply_markup).map((x) => [x.text, x.callback_data])).toEqual([[B.learnAddOne, `lm:${b}`]]); // 失敗提示帶「✏️ 補一門」
     expect(none.db.raw.prepare("SELECT courses_json c FROM items WHERE id=?").get(b).c).toBeNull();
 
     const bad = setup();
@@ -287,8 +288,9 @@ describe("/learn", () => {
     const texts = btns(e.k).map((b) => b.text);
     expect(texts).toEqual(expect.arrayContaining([B.learnStart, B.learnFinish, B.learnRemove]));
     expect(btns(e.k).find((b) => b.url)?.url).toMatch(/^https:\/\/x\.y\//);
-    // 不存課程連結：learn_items 沒有 url 欄位
-    expect(Object.keys(s.db.raw.prepare("SELECT * FROM learn_items").get())).not.toContain("url");
+    // AI 挑課存進來的課沒有課程連結（url 為空），詳情不顯示課程連結列
+    expect(s.db.raw.prepare("SELECT url FROM learn_items WHERE id=?").get(row.id).url).toBeNull();
+    expect(e.t).not.toContain("課程連結");
   });
   it("開始學：待學 → 學習中（記 started_at），清單上標 🚧、開始學鈕消失", async () => {
     const s = setup();
