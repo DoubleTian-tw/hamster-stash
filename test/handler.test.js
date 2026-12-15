@@ -279,6 +279,20 @@ describe("/save 與補內容", () => {
     expect(sum.mock.calls[1][1]).toContain("補的原文");
     expect(d.sent.some((s) => s.text.includes("這段內容要放到哪一則？"))).toBe(false);
   });
+  it("回覆確認卡的原文含報名連結：整段補進原收藏", async () => {
+    const fetchPage = vi.fn(async () => ({ ok: true, body: "原始內文" }));
+    const { db, d, sum } = await setup({ fetchPage });
+    const original = rows(db)[0];
+    const text = "課程全文，報名請看 https://example.com/register";
+    await send(db, d, msg(text, { reply_to_message: { message_id: original.bot_message_id, from: { is_bot: true } } }));
+
+    expect(rows(db)).toEqual([expect.objectContaining({
+      id: original.id, url: original.url, raw_text: `原始內文\n\n補充內容：\n${text}`, title: "新標題",
+    })]);
+    expect(rows(db)[0].bot_message_id).not.toBe(original.bot_message_id);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    expect(sum.mock.calls.map(([, content]) => content)).toEqual(["原始內文", rows(db)[0].raw_text]);
+  });
   it("單獨照片→選單；回覆收藏訊息的照片→直接綁定並下載圖檔給 Gemini", async () => {
     const { db, d, sum } = await setup();
     const photo = [{ file_id: "s", width: 90, height: 90 }, { file_id: "l", width: 1280, height: 960 }, { file_id: "xl", width: 2560, height: 1920 }];
@@ -297,6 +311,26 @@ describe("/save 與補內容", () => {
     await send(db, d, msg("補", { reply_to_message: { message_id: botMid, from: { is_bot: true } } }));
     expect(sum).toHaveBeenCalledTimes(1);
     expect(d.sent.at(-1).text).toContain("已經歸檔");
+  });
+  it.each([
+    { page: { ok: true, body: "網頁內文" }, content: "網頁內文\n截圖說明" },
+    { page: { ok: false, reason: "HTTP 403" }, content: "" },
+  ])("截圖加單一網址存成新收藏時，一次摘要帶入圖片（抓取成功：$page.ok）", async ({ page, content }) => {
+    const db = makeDb(), summarize = vi.fn(async () => R()), fetchPage = vi.fn(async () => page);
+    const d = makeDeps({ summarize, fetchPage });
+    const image = { base64: "AA", mimeType: "image/jpeg" };
+    d.tg.downloadPhoto = vi.fn(async () => image);
+    const url = "https://example.com/course";
+    const photo = [{ file_id: "screenshot", width: 1280, height: 960 }];
+    const caption = page.ok ? `截圖說明 ${url}` : url;
+    await send(db, d, msg(undefined, { photo, caption }));
+    const save = d.sent.at(-1).extra.reply_markup.inline_keyboard.flat().find((b) => b.text === "存成新收藏");
+    await send(db, d, cb(save.callback_data, d.sent.at(-1).message_id));
+
+    expect(fetchPage.mock.calls).toEqual([[url]]);
+    expect(d.tg.downloadPhoto.mock.calls).toEqual([["screenshot"]]);
+    expect(summarize.mock.calls).toEqual([[expect.objectContaining({ DB: db }), content, image]]);
+    expect(rows(db)).toEqual([expect.objectContaining({ url, raw_text: content, status: "待確認" })]);
   });
   it("存成新收藏：純文字→平台其他、連結空；含連結→照連結處理；取消→清除", async () => {
     const { db, d } = await setup();

@@ -68,8 +68,8 @@
 | `importance_reason` | TEXT | | LLM 給重要度的一句話理由；使用者改重要度時清空（`0008`） |
 | `importance_prev` | TEXT | | `/sort` 重判重要度前的舊值，可還原：`UPDATE items SET importance=importance_prev WHERE importance_prev IS NOT NULL`（`0008`） |
 | `courses_json` | TEXT | | 第一次按「📚 挑課」時拆出的課程清單（JSON：`[{name, summary}]`，摘要 ≤30 字、無連結）；NULL＝還沒拆過，拆出空清單時不寫入（`0009`） |
-| `archive_started_at` | TEXT | | 開始歸檔的 ISO 時間，手動收下與每日自動歸檔共用。5 分鐘後可重新取得歸檔權，成功或失敗時清空（`0011`） |
-| `last_deep_shown_at` | TEXT | | 最近一次以深讀候選出現在已送出的訊息中的 ISO 時間，NULL 表示尚未出現（`0011`） |
+| `archive_started_at` | TEXT | | 開始歸檔的 ISO 時間，手動收下與每日自動歸檔共用。5 分鐘後可重新取得歸檔權，成功或失敗時清空（`0012`） |
+| `last_deep_shown_at` | TEXT | | 最近一次以深讀候選出現在已送出的訊息中的 ISO 時間，NULL 表示尚未出現（`0012`） |
 | `created_at` | TEXT | NOT NULL | 建立時間（ISO 8601 UTC），每日排程以此判斷待確認是否超過 12 小時 |
 
 - **索引**：`idx_items_status_created (status, created_at)`、`idx_items_url_norm (url_norm)`、`idx_items_bot_message (chat_id, bot_message_id)`。
@@ -81,7 +81,7 @@
 | `chat_id` | INTEGER | NOT NULL | Telegram 對話 ID |
 | `message_id` | INTEGER | NOT NULL | 使用者訊息 ID；`learn_draft` 時是「正在等使用者回覆的提示訊息」ID（0＝沒在等），回覆那則才算數 |
 | `kind` | TEXT | NOT NULL | `text` 或 `photo`；`learn_draft`＝/learn 手動新增與編輯進行中的暫存（見 §2.4） |
-| `content` | TEXT | | 補充文字或圖片說明；`learn_draft` 時是 JSON（`mode` add／edit／dup、來源 `src`、課 `learnId`、暫存的 `name`／`summary`／`url`、面板訊息 `panel`、等回覆的欄位 `field`） |
+| `content` | TEXT | | 補充文字或圖片說明；`learn_draft` 時是 JSON（`mode` add／edit／dup、來源 `src`、課 `learnId`、暫存的 `name`／`summary`／`url`、面板訊息 `panel`、等回覆的欄位 `field`、編輯時記錄已修改或明確清除的欄位 `dirtyFields`） |
 | `file_id` | TEXT | | Telegram 照片 file_id（取 ≤1280px） |
 | `created_at` | TEXT | NOT NULL | 建立時間；週日排程清除超過 7 天紀錄 |
 
@@ -116,7 +116,7 @@
 | `done_at` | TEXT | | 按「學完了」的時間 |
 
 - **索引**：`idx_learn_source_name (source_item_id, name)` UNIQUE，且只限 `manual = 0`（`0010` 起改為部分索引）：AI 挑課存入時同一篇來源裡同名的課只存一筆，重複存入略過（程式先比對已存課名，連點時再由索引擋）；手動新增選了「還是存」的同名課（`manual = 1`）可並存、不受限。`idx_learn_status (status, created_at)`。
-- **手動新增／編輯暫存**：進行中的輸入放 `pending_inputs`（`kind='learn_draft'`），存檔、取消、還是存時才取走（只有第一個請求取得到，連點不會寫兩筆）；沒按完的暫存由週日排程隨 7 天清除。編輯按「儲存」才 `UPDATE learn_items`（`name`、`summary`、`url`，並標 `manual=1`），取消則完全不動。同名提醒比對整個收藏庫（含學完、不分大小寫）的 `name`。
+- **手動新增／編輯暫存**：進行中的輸入放 `pending_inputs`（`kind='learn_draft'`），存檔、取消、還是存時才取走（只有第一個請求取得到，連點不會寫兩筆）；沒按完的暫存由週日排程隨 7 天清除。編輯儲存時讀取最新資料，只更新 `dirtyFields` 中有變更的欄位，並標記 `manual=1`。舊版草稿缺少修改紀錄，須重新輸入或清除欄位，才會將該欄位寫入。同名提醒比對整個收藏庫（含學完、不分大小寫）的 `name`。
 - **清單**：`/learn` 列 `待學`＋`學習中`（學習中在前，每頁 5 筆）；深讀時段「📚 學習中」列 `status='學習中'` 最多 5 筆，不算進 `items` 的「進行中上限 2」。
 - 目前不寫 `events`；拆課的 Gemini 呼叫記一筆 `summarize_call`（`source=manual`）。
 

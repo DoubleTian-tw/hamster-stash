@@ -359,6 +359,40 @@ describe("編輯：✏️ 編輯（名稱／摘要／連結分開改，儲存才
     expect(s.d.answers.at(-1)).toBe(M.editNoChange);
     expect(rows(s)[0].manual).toBe(0);
   });
+  it.each([
+    { action: "未修改", summary: "舊摘要", feedback: M.editNoChange },
+    { action: "缺少欄位修改紀錄", summary: "舊摘要", feedback: M.editNoChange },
+    { action: "改摘要", summary: "新摘要", feedback: M.editSaved },
+    { action: "清摘要", summary: null, feedback: M.editSaved },
+  ])("舊面板$action後儲存，保留另一張面板新增的連結", async ({ action, summary, feedback }) => {
+    const s = setup();
+    const id = await open(s, { url: null });
+    const old = draftId(s);
+    let oldPanel = pm(s);
+    if (action === "改摘要") {
+      await press(s, `lf:${old}:s`, oldPanel);
+      await reply(s, summary);
+      oldPanel = pm(s);
+    } else if (action === "清摘要") {
+      await press(s, `lz:${old}:s`, oldPanel);
+    } else if (action === "缺少欄位修改紀錄") {
+      const draft = JSON.parse(drafts(s)[0].content);
+      delete draft.dirtyFields;
+      s.db.raw.prepare("UPDATE pending_inputs SET content=? WHERE id=?").run(JSON.stringify(draft), old);
+    }
+
+    await press(s, `le:${id}:0:u`, 931);
+    const newer = drafts(s).find((draft) => draft.id !== old).id;
+    const url = "https://new.example/course";
+    await reply(s, url);
+    await press(s, `lw:${newer}`, pm(s));
+    expect(rows(s)[0].url).toBe(url);
+    await press(s, `lw:${old}`, oldPanel);
+
+    expect(rows(s)[0]).toMatchObject({ id, summary, url });
+    expect(s.d.answers.at(-1)).toBe(feedback);
+    expect(panel(s).text).toContain(M.learnUrl(url));
+  });
 
   it("已學完或移除的課：不能編輯；編輯途中被移除，儲存提示不在了", async () => {
     const s = setup();

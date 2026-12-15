@@ -250,6 +250,11 @@ const FIELDS = {
   u: { key: "url", label: "連結", check: checkUrl, ask: P.learnAskUrl, hold: "https://…" },
 };
 
+function setDraftField(draft, key, value) {
+  draft[key] = value;
+  draft.dirtyFields = [...new Set([...(draft.dirtyFields ?? []), key])];
+}
+
 /** 送一則「請回覆這則訊息」的提示（force_reply），並記下它的 id：之後只有回覆這則才算數 */
 async function ask(env, d, chat, draft, field, text) {
   const sent = await d.tg.sendMessage(chat, text, { reply_markup: { force_reply: true, input_field_placeholder: FIELDS[field].hold } });
@@ -326,7 +331,7 @@ export async function handleLearnReply(draft, text, env, d, chat) {
   if (!r.ok) return void (await ask(env, d, chat, draft, draft.field, r.why));
   Object.assign(draft, { field: null, prompt: 0 });
   if (draft.mode === "add") return finishAdd(env, d, chat, draft, r.value);
-  draft[f.key] = r.value;
+  setDraftField(draft, f.key, r.value);
   await d.tg.sendMessage(chat, P.learnFieldGot(f.label)); // 先回一句，讓使用者知道收到了
   await repostPanel(env, d, chat, draft);
 }
@@ -336,7 +341,7 @@ async function openEdit(id, page, field, cb, env, d, chat, msgId) {
   const row = await db.getLearn(env.DB, id);
   if (!openRow(row)) return void (await gone(cb, d));
   await d.tg.answerCallback(cb.id);
-  const draft = await db.createLearnDraft(env.DB, chat, { mode: "edit", learnId: id, page: Number(page) || 0, panel: msgId, name: row.name, summary: row.summary || "", url: row.url || "" });
+  const draft = await db.createLearnDraft(env.DB, chat, { mode: "edit", learnId: id, page: Number(page) || 0, panel: msgId, name: row.name, summary: row.summary || "", url: row.url || "", dirtyFields: [] });
   await redrawPanel(d, chat, draft, msgId);
   if (FIELDS[field] && field !== "n") await ask(env, d, chat, draft, field, FIELDS[field].ask);
 }
@@ -361,7 +366,7 @@ async function clearField(pid, field, cb, env, d, chat, msgId) {
   const draft = ["s", "u"].includes(field) && await editDraft(pid, cb, env, d);
   if (!draft) return;
   await d.tg.answerCallback(cb.id);
-  draft[FIELDS[field].key] = "";
+  setDraftField(draft, FIELDS[field].key, "");
   await db.saveLearnDraft(env.DB, draft);
   await redrawPanel(d, chat, draft, msgId);
 }
@@ -373,10 +378,19 @@ async function saveEdit(pid, cb, env, d, chat, msgId) {
   if (!draft) return void (await d.tg.answerCallback(cb.id, M.learnDraftGone));
   const row = await db.getLearn(env.DB, draft.learnId);
   if (!openRow(row)) return void (await gone(cb, d));
-  const same = draft.name === row.name && draft.summary === (row.summary || "") && draft.url === (row.url || "");
-  if (!same) await db.updateLearn(env.DB, row.id, draft);
-  await d.tg.answerCallback(cb.id, same ? M.editNoChange : M.editSaved);
+  const fields = {};
+  // 舊版草稿沒有修改紀錄，無法從快照分辨哪些欄位曾被編輯。
+  for (const { key } of Object.values(FIELDS)) {
+    if (draft.dirtyFields?.includes(key) && draft[key] !== (row[key] ?? "")) fields[key] = draft[key];
+  }
+  const changed = Object.keys(fields).length > 0;
+  if (changed) {
+    const result = await db.updateLearn(env.DB, row.id, fields);
+    if (!result.meta?.changes) return void (await gone(cb, d));
+  }
   const fresh = await db.getLearn(env.DB, row.id);
+  if (!openRow(fresh)) return void (await gone(cb, d));
+  await d.tg.answerCallback(cb.id, changed ? M.editSaved : M.editNoChange);
   await d.tg.editText(chat, msgId, detailText(fresh), detailKeyboard(fresh, draft.page)).catch(() => {});
 }
 

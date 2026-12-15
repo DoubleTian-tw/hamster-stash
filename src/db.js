@@ -341,9 +341,13 @@ export async function addLearnManual(db, chat_id, { source_item_id = null, name,
 export const findLearnByName = (db, name) =>
   db.prepare("SELECT id, name, status FROM learn_items WHERE name=? COLLATE NOCASE ORDER BY id LIMIT 1").bind(name).first();
 
-/** 編輯存檔：空字串的摘要、連結存成 NULL；改過的課標成 manual（不受 AI 挑課的同名唯一限制） */
-export const updateLearn = (db, id, { name, summary, url }) =>
-  db.prepare("UPDATE learn_items SET name=?, summary=?, url=?, manual=1 WHERE id=?").bind(name, summary || null, url || null, id).run();
+/** 編輯存檔：只更新傳入的欄位，清空的摘要與連結存成 NULL，並標成手動編輯 */
+export function updateLearn(db, id, fields) {
+  const keys = ["name", "summary", "url"].filter((key) => Object.hasOwn(fields, key));
+  const assignments = keys.map((key) => `${key}=?`).join(", ");
+  return db.prepare(`UPDATE learn_items SET ${assignments}, manual=1 WHERE id=? AND ${LEARN_OPEN}`)
+    .bind(...keys.map((key) => fields[key] || null), id).run();
+}
 
 const draftOf = (row) => {
   if (!row || row.kind !== LEARN_DRAFT) return null;

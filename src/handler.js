@@ -138,18 +138,22 @@ async function prepareLink(env, d, { chat, messageId, idx, url, ref }) {
   return { item, url, ref, ph: await startProcessing(d, chat) };
 }
 
-async function runLink(env, d, { item, url, ref, ph }) {
+async function runLink(env, d, { item, url, ref, ph, fileId }) {
   const { content, failure } = await fetchContent(env, d, item, url, ref);
-  if (!content) return failSummary(env, d, item, failure, ph);
+  if (!content && !fileId) return failSummary(env, d, item, failure, ph);
+  let image = null;
+  if (fileId) {
+    try { image = await d.tg.downloadPhoto(fileId); } catch { return failSummary(env, d, item, M.downloadImageFail, ph); }
+  }
   try {
-    await present(env, d, item, await callSummarize(env, d, item.id, content, null), ph);
+    await present(env, d, item, await callSummarize(env, d, item.id, content, image), ph);
   } catch (e) {
     await failSummary(env, d, item, friendlyGeminiError(e), ph);
   }
 }
 
 /** 一次多個連結：每則各自一則佔位（先全部回齊，讓每則都馬上看到處理中），再依序處理、各自換成結果 */
-async function processLinks(env, d, { chat, messageId, urls, ref }) {
+async function processLinks(env, d, { chat, messageId, urls, ref, fileId }) {
   const jobs = [];
   for (const [idx, url] of urls.entries()) {
     const job = await prepareLink(env, d, { chat, messageId, idx, url, ref });
@@ -157,7 +161,7 @@ async function processLinks(env, d, { chat, messageId, urls, ref }) {
   }
   let failure = null;
   for (const job of jobs) {
-    try { await runLink(env, d, job); } catch (e) {
+    try { await runLink(env, d, { ...job, fileId }); } catch (e) {
       // 這則出意外也不能讓後面的連結停在「處理中」：把它的佔位換成錯誤文案，最後再丟出讓外層記錄
       failure ??= e;
       await deliver(d, chat, job.ph, P.glitch).catch(() => {});
@@ -171,7 +175,7 @@ async function newCollectionFromContent(env, d, { chat, messageId, content, file
   if (urls.length) {
     let rest = content;
     for (const u of urls) rest = rest.replace(u, "");
-    return processLinks(env, d, { chat, messageId, urls, ref: rest.trim() });
+    return processLinks(env, d, { chat, messageId, urls, ref: rest.trim(), fileId: urls.length === 1 ? fileId : null });
   }
   const item = await db.createItem(env.DB, { chat_id: chat, message_id: messageId, idx: 0, platform: "其他", raw_text: content || null });
   if (!item) return;
@@ -277,8 +281,8 @@ async function handleMessage(msg, env, d) {
   // 回覆「/learn 手動新增／編輯」的提示訊息：這則文字是課名、摘要或連結，不是新收藏
   const draft = replied ? await db.findLearnDraftByPrompt(env.DB, chat, replied.message_id) : null;
   if (draft) return handleLearnReply(draft, text, env, d, chat);
+  if (boundItem) return supplement(env, d, boundItem, { text });
 
-  if (db.canSupplement(boundItem)) return supplement(env, d, boundItem, { text });
   const urls = extractUrls(text);
   if (urls.length) {
     if (urls.length > MAX_LINKS) await d.tg.sendMessage(chat, M.tooManyLinks(MAX_LINKS, urls.length - MAX_LINKS));
@@ -287,7 +291,6 @@ async function handleMessage(msg, env, d) {
     rest = rest.trim();
     return processLinks(env, d, { chat, messageId: msg.message_id, urls: urls.slice(0, MAX_LINKS), ref: rest });
   }
-  if (boundItem) return supplement(env, d, boundItem, { text });
   if (replied?.from?.is_bot) return showMenu(env, d, msg, { kind: "text", content: text });
   await d.tg.sendMessage(chat, HINT);
 }
