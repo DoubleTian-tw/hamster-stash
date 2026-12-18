@@ -30,11 +30,13 @@ npm run dev
 
 若不想真的呼叫 Telegram，可另開一個回 `{"ok":true,"result":{"message_id":1}}` 的本機假伺服器，啟動時加上 `--var TELEGRAM_API_BASE:http://127.0.0.1:<port>`（僅本機用，正式環境不要設定）。
 
-手動觸發排程測試（對應 `wrangler.jsonc` 的 UTC cron）：
+手動觸發排程測試：`wrangler.jsonc` 只有一個 cron，派工依 `time`（scheduledTime，UTC 毫秒時間戳）查 `src/schedule.js` 的排程表，不看 `cron` 參數；`time` 沒落在排程時段上，Bot 什麼都不會做。
 
 ```sh
-curl "http://localhost:8787/__scheduled?cron=0+0+*+*+*"       # 每日 08:00 推播 3 則
-curl "http://localhost:8787/__scheduled?cron=0+1+*+*+SUN"     # 週日 09:00 彙整
+curl "http://localhost:8787/__scheduled?time=1780358400000"   # 2026-06-02 00:00 UTC，每日 08:00 推播 3 則
+curl "http://localhost:8787/__scheduled?time=1780794000000"   # 2026-06-07（週日）01:00 UTC，週日 09:00 彙整
+curl "http://localhost:8787/__scheduled?time=1780403400000"   # 2026-06-02（週二）12:30 UTC，深讀時段
+curl "http://localhost:8787/__scheduled?time=1780711200000"   # 2026-06-06（週六）02:00 UTC，深讀時段
 ```
 
 回歸檢查腳本（需自備 `GEMINI_API_KEY`）：

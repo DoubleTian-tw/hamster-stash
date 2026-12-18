@@ -2,9 +2,11 @@
   "name": "hamster-stash",
   "main": "src/index.js",
   "compatibility_date": "2025-01-01",
-  // cron 以 UTC 計：每日 00:00 UTC = 台灣 08:00（推 3 則短讀）；週日 01:00 UTC = 台灣週日 09:00（彙整）；
-  // 深讀時段：週二、週四 12:30 UTC = 台灣 20:30，週六 02:00 UTC = 台灣 10:00（免費方案每帳號 cron 上限 5 個，本專案占 4 個）
-  "triggers": { "crons": ["0 0 * * *", "0 1 * * SUN", "30 12 * * TUE,THU", "0 2 * * SAT"] },
+  // 只用 1 個 cron（免費方案每帳號上限 5 個），每天在 UTC 00:00/00:30、01:00/01:30、02:00/02:30、12:00/12:30 喚醒；
+  // 實際該跑哪項工作由 src/schedule.js 的排程表依 scheduledTime 決定，沒排的時段直接結束。
+  // 台灣時間（UTC+8）：每日 08:00 推播；週日 09:00 週彙整；週二、週四 20:30 與週六 10:00 深讀。
+  // 調整時段時，schedule.js 與這裡的 cron 要一起改（test/schedule.test.js 會檢查涵蓋範圍）。
+  "triggers": { "crons": ["0,30 0,1,2,12 * * *"] },
   "d1_databases": [
     {
       "binding": "DB",

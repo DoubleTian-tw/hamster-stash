@@ -7,7 +7,7 @@ import { buildDigest } from "../src/digest.js";
 import { formatPush } from "../src/reading.js";
 import * as dbm from "../src/db.js";
 import { COPY } from "../src/copy.js";
-import { makeDb, makeDeps, ENV, msg, spyEdit } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, spyEdit, AT } from "./helpers.js";
 
 let n = 0;
 function add(db, o = {}) {
@@ -44,8 +44,8 @@ describe("排序與推播", () => {
     db.raw.prepare("UPDATE items SET content_type='資源清單' WHERE id=?").run(resource);
     const mid = add(db, { imp: "中" });
     const pushed = (m) => m.extra.reply_markup.inline_keyboard.flat().filter((b) => b.callback_data.startsWith("sk:")).map((b) => b.callback_data);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(pushed(d.sent[0])).toEqual(high.map((id) => `sk:${id}`));
     expect(pushed(d.sent[1])).toEqual([mid, resource, high[0]].map((id) => `sk:${id}`));
   });
@@ -57,7 +57,7 @@ describe("排序與推播", () => {
   it("每日 cron 一則訊息推 3 則（依排序）、每則三顆按鈕、寫 last_pushed_at／push_message_id／pushed 事件，不發彙整", async () => {
     const { db, d } = setup();
     const low = add(db, { imp: "低" }), hi = add(db, { imp: "高" }), mid = add(db, { imp: "中" }), low2 = add(db, { imp: "低", at: "2027-01-01T00:00:00Z" });
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
     const t = d.sent[0].text;
     expect(t).toMatch(/^（[^）]{2,6}）/);
@@ -76,15 +76,15 @@ describe("排序與推播", () => {
   it("待讀不到 3 則：有幾則送幾則", async () => {
     const { db, d } = setup();
     add(db); add(db);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent[0].text).toMatch(/^（[^）]{2,6}）.*2 則/);
     expect(d.sent[0].extra.reply_markup.inline_keyboard).toHaveLength(3); // 2 則各一列＋編輯列
   });
   it("新推播讓舊推播卡失效", async () => {
     const { db, d } = setup();
     const a = add(db, { imp: "高" }); add(db); add(db); add(db);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d); // 101
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d); // 102
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d); // 101
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d); // 102
     expect(db.raw.prepare("SELECT COUNT(*) c FROM items WHERE push_message_id=101").get().c).toBe(0);
     expect(db.raw.prepare("SELECT COUNT(*) c FROM items WHERE push_message_id=102").get().c).toBe(3);
     await handleUpdate(cb(`sk:${a}`, 101), ENV(db), d);
@@ -93,14 +93,14 @@ describe("排序與推播", () => {
   it("沒有待閱讀就不發訊息", async () => {
     const { db, d } = setup();
     add(db, { status: "閱讀完畢" }); add(db, { status: "待確認", at: new Date().toISOString() });
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent).toHaveLength(0);
   });
   it("週日 cron 只做彙整（不推導讀卡）", async () => {
     const { db, d } = setup();
     add(db);
     d.tg.setMyCommands = vi.fn(async () => true);
-    await runScheduled({ cron: "0 1 * * SUN" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.weekly }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
     expect(d.sent[0].text).toMatch(/^（[^）]{2,6}）/); // 沒有處理過的週 → 低能量週文案
     expect(d.sent[0].text).not.toContain("待閱讀");
@@ -199,7 +199,7 @@ describe("看完了", () => {
   it("推播卡上看完：只換掉該則那一列，其他兩則按鈕保留；事件 source=daily", async () => {
     const { db, d } = setup();
     const ids = [add(db, { imp: "高" }), add(db, { imp: "中" }), add(db, { imp: "低" })];
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const kb = d.sent[0].extra.reply_markup;
     await handleUpdate(pushCb(`rd:${ids[1]}:d`, 101, kb), ENV(db), d);
     expect(row(db, ids[1]).status).toBe("閱讀完畢");
@@ -218,7 +218,7 @@ describe("放生與救回", () => {
   it("推播卡放生：先 Notion 放生，成功才改 D1 已放生；事件 released/daily", async () => {
     const { db, d } = setup();
     const a = add(db, { page: "pg-a" }), b = add(db);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const calls = [];
     d.setStatus = vi.fn(async (_e, p, st) => { calls.push([p, st, row(db, a).status]); });
     await handleUpdate(pushCb(`rr:${a}:d`, 101, d.sent[0].extra.reply_markup), ENV(db), d);
@@ -294,7 +294,7 @@ describe("下次再說", () => {
   it("推播卡：只更新 last_pushed_at、不補推下一則；該列換成結果；事件 snoozed/daily", async () => {
     const { db, d } = setup();
     const a = add(db, { imp: "高", at: "2025-01-01T00:00:00Z" }), b = add(db, { imp: "高", at: "2025-02-01T00:00:00Z" });
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const before = row(db, a).last_pushed_at;
     await new Promise((r) => setTimeout(r, 2));
     await handleUpdate(pushCb(`sk:${a}`, 101, d.sent[0].extra.reply_markup), ENV(db), d);
@@ -313,7 +313,7 @@ describe("下次再說", () => {
   it("舊推播卡（訊息不符）只回提示、不改資料", async () => {
     const { db, d } = setup();
     const a = add(db);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const snap = JSON.stringify(row(db, a));
     await handleUpdate(cb(`sk:${a}`, 999), ENV(db), d);
     expect(d.answers.at(-1)).toContain("過期");
@@ -567,7 +567,7 @@ describe("Notion 狀態同步", () => {
     await handleUpdate(msg("/read"), ENV(db), d);
     expect(d.sync).toHaveBeenCalled();
     expect(d.sent[0].extra.reply_markup.inline_keyboard[0][0].text).toBe("⚡ 短讀 (1)");
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent).toHaveLength(2);
     expect(row(db, id).status).toBe("已歸檔");
   });
@@ -583,8 +583,8 @@ describe("Notion 狀態同步", () => {
     const { db, d } = setup();
     d.sync = vi.fn(async () => {});
     await handleUpdate(msg("/weekly"), ENV(db), d);
-    await runScheduled({ cron: "0 1 * * SUN" }, ENV(db), d);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.weekly }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sync).toHaveBeenCalledTimes(3);
   });
 });

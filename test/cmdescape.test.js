@@ -3,7 +3,7 @@ import { handleUpdate } from "../src/handler.js";
 import { runScheduled } from "../src/scheduled.js";
 import { noCmd } from "../src/telegram.js";
 import { normalize, dedupeRepeat, SYS } from "../src/gemini.js";
-import { makeDb, makeDeps, ENV, msg, R, spyEdit } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, R, spyEdit, AT } from "./helpers.js";
 
 // 半形斜線 + 英文字母，且前面不是英數字、冒號、斜線、點
 const CMD = /(?<![A-Za-z0-9:/.])\/[A-Za-z]/;
@@ -69,7 +69,7 @@ describe("送出文字不含半形 /指令（D1 仍存原文）", () => {
   it("每日推播卡", async () => {
     const db = makeDb(), d = makeDeps();
     seed(db);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
     expect(d.sent[0].text).toContain("／boost");
     expect(d.sent[0].text).not.toMatch(CMD);
@@ -92,7 +92,7 @@ describe("送出文字不含半形 /指令（D1 仍存原文）", () => {
     const db = makeDb(), d = makeDeps();
     const id = seed(db);
     db.raw.prepare("UPDATE items SET depth='深讀' WHERE id=?").run(id);
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d);
     db.raw.prepare("UPDATE items SET status='待確認' WHERE id=?").run(id);
     await handleUpdate(msg("/pending"), ENV(db), d);
     await handleUpdate(msg("/remove"), ENV(db), d);

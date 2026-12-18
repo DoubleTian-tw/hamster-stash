@@ -5,7 +5,7 @@ import { runScheduled } from "../src/scheduled.js";
 import { buildDigest } from "../src/digest.js";
 import { COMMANDS, MENU_COMMANDS, HELP_LINES } from "../src/commands.js";
 import { HELP } from "../src/handler.js";
-import { makeDb, makeDeps, ENV, msg, spyEdit } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, spyEdit, AT } from "./helpers.js";
 
 afterEach(() => setRandom(null));
 
@@ -244,7 +244,7 @@ describe("場景：每日推播與三顆按鈕", () => {
   it("每日 08:00：開場在最前面、後接標題；不報總積欠", async () => {
     const { db, d } = setup();
     for (let i = 0; i < 5; i++) add(db);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const t = d.sent[0].text;
     expect(startsWithAction(t)).toBe(true);
     expect(t).toContain("3 則");
@@ -255,7 +255,7 @@ describe("場景：每日推播與三顆按鈕", () => {
   it("看完了／放生／下次再說：各自的回饋池；放生一次點擊即生效（不二次確認）；下次再說不數次數", async () => {
     const { db, d } = setup();
     const a = add(db), b = add(db), c = add(db);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const mid = db.raw.prepare("SELECT push_message_id m FROM items WHERE id=?").get(a).m;
     let kb = d.sent[0].extra.reply_markup;
     const press = async (data) => { await handleUpdate(cbq(data, mid, kb), ENV(db), d); if (d.marks.length) kb = d.marks.at(-1).k; };
@@ -274,7 +274,7 @@ describe("場景：每日推播與三顆按鈕", () => {
   it("收工短評：3 則都看完或放生就補一句，只觸發一次", async () => {
     const { db, d } = setup();
     const ids = [add(db), add(db), add(db)];
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const mid = db.raw.prepare("SELECT push_message_id m FROM items WHERE id=?").get(ids[0]).m;
     let kb = d.sent[0].extra.reply_markup;
     const press = async (data) => { await handleUpdate(cbq(data, mid, kb), ENV(db), d); if (d.marks.length) kb = d.marks.at(-1).k; };
@@ -291,7 +291,7 @@ describe("場景：每日推播與三顆按鈕", () => {
   it("收工短評：有一則「下次再說」就不算收工；也不累計連勝或懲罰", async () => {
     const { db, d } = setup();
     const ids = [add(db), add(db), add(db)];
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const mid = db.raw.prepare("SELECT push_message_id m FROM items WHERE id=?").get(ids[0]).m;
     let kb = d.sent[0].extra.reply_markup;
     const press = async (data) => { await handleUpdate(cbq(data, mid, kb), ENV(db), d); if (d.marks.length) kb = d.marks.at(-1).k; };
@@ -302,7 +302,7 @@ describe("場景：每日推播與三顆按鈕", () => {
   it("只有 1 則的推播：處理完也算當天收工", async () => {
     const { db, d } = setup();
     const a = add(db);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const mid = db.raw.prepare("SELECT push_message_id m FROM items WHERE id=?").get(a).m;
     await handleUpdate(cbq(`rr:${a}:d`, mid, d.sent[0].extra.reply_markup), ENV(db), d);
     expect(d.sent).toHaveLength(2);
@@ -324,7 +324,7 @@ describe("場景：深讀時段與上限", () => {
   it("深讀時段推播：開場在最前面，後接清單；不報積欠", async () => {
     const { db, d } = setup();
     add(db, { depth: "中讀" });
-    await runScheduled({ event: 0, cron: "30 12 * * TUE,THU" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d);
     const t = d.sent[0].text;
     expect(startsWithAction(t)).toBe(true);
     expect(COPY.persona.deepOpen.some((p) => t.startsWith(p))).toBe(true);

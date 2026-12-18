@@ -6,7 +6,7 @@ import { extractCourses, normalizeCourses, COURSE_SUMMARY_MAX, COURSE_MAX } from
 import { readingKeyboard, pushKeyboard, formatDeepSession, deepSessionKeyboard } from "../src/reading.js";
 import { runScheduled } from "../src/scheduled.js";
 import { PICK_PAGE } from "../src/learn.js";
-import { makeDb, makeDeps, ENV, msg } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, AT } from "./helpers.js";
 
 const B = COPY.buttons;
 afterEach(() => vi.unstubAllGlobals());
@@ -90,7 +90,7 @@ describe("📚 挑課按鈕只在資源清單類出現", () => {
   it("實際每日推播：清單類那則的卡片有按鈕，處理掉這則後按鈕跟著消失", async () => {
     const s = setup();
     const a = add(s.db, { type: "新聞資訊" }), b = add(s.db);
-    await runScheduled({ cron: "0 0 * * *" }, s.env, s.d);
+    await runScheduled({ scheduledTime: AT.daily }, s.env, s.d);
     const kb = s.d.sent[0].extra.reply_markup;
     expect(btns(kb).map((x) => x.callback_data)).toContain(`lc:${b}`);
     expect(btns(kb).map((x) => x.callback_data)).not.toContain(`lc:${a}`);
@@ -367,7 +367,7 @@ describe("深讀時段的「📚 學習中」", () => {
     startLearning(s.db, ["學1", "學2", "學3", "學4", "學5", "學6"]);
     seed(s.db, 1); // 待學的不算
     s.db.raw.prepare("INSERT INTO learn_items (chat_id,name,status,created_at) VALUES (42,'學完的','學完','2026-12-01T00:00:00Z')").run();
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, s.env, s.d);
+    await runScheduled({ scheduledTime: AT.deepTue }, s.env, s.d);
     const t = s.d.sent[0].text;
     expect(t).toContain("⏱ 中讀");
     expect(t).toContain(COPY.msg.learnDeepHead(5));
@@ -382,10 +382,10 @@ describe("深讀時段的「📚 學習中」", () => {
   });
   it("只有學習中的課、沒有別的候選也會推；什麼都沒有才不發", async () => {
     const s = setup();
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, s.env, s.d);
+    await runScheduled({ scheduledTime: AT.deepTue }, s.env, s.d);
     expect(s.d.sent).toHaveLength(0);
     startLearning(s.db, ["學1"]);
-    await runScheduled({ cron: "0 2 * * SAT" }, s.env, s.d);
+    await runScheduled({ scheduledTime: AT.deepSat }, s.env, s.d);
     expect(s.d.sent).toHaveLength(1);
     expect(s.d.sent[0].text).toContain("學1");
   });
@@ -394,7 +394,7 @@ describe("深讀時段的「📚 學習中」", () => {
     const a = add(s.db, { depth: "長讀" }), b = add(s.db, { depth: "中讀" }), c = add(s.db, { depth: "長讀" });
     s.db.raw.prepare("UPDATE items SET in_progress_at='2026-12-01T00:00:00Z' WHERE id IN (?,?)").run(a, b);
     startLearning(s.db, ["學1", "學2", "學3"]);
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, s.env, s.d);
+    await runScheduled({ scheduledTime: AT.deepTue }, s.env, s.d);
     expect(s.d.sent[0].text).toContain("🚧 上次挑的");
     expect(s.d.sent[0].text).toContain("學3");
     // 進行中仍是 2 則，沒有被學習中的課占掉；再挑第 3 則仍被擋
@@ -413,12 +413,12 @@ describe("深讀時段的「📚 學習中」", () => {
     const ids = s.db.raw.prepare("SELECT id FROM learn_items ORDER BY id").all().map((r) => r.id);
     await press(s, `la:${ids[0]}:0`, 905);
     await press(s, `la:${ids[1]}:0`, 905);
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, s.env, s.d);
+    await runScheduled({ scheduledTime: AT.deepTue }, s.env, s.d);
     expect(s.d.sent.at(-1).text).toContain("課1");
     expect(s.d.sent.at(-1).text).toContain("課2");
     await press(s, `ld:${ids[0]}:0`, 905);
     await press(s, `ly:${ids[1]}:0`, 905);
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, s.env, s.d);
+    await runScheduled({ scheduledTime: AT.deepTue }, s.env, s.d);
     expect(s.d.sent).toHaveLength(1); // 沒有候選了，不再發
   });
   it("深讀時段點課名：另外送一則詳情，不改原訊息", async () => {
@@ -426,7 +426,7 @@ describe("深讀時段的「📚 學習中」", () => {
     seed(s.db, 1);
     const id = s.db.raw.prepare("SELECT id FROM learn_items").get().id;
     await press(s, `la:${id}:0`, 905);
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, s.env, s.d);
+    await runScheduled({ scheduledTime: AT.deepTue }, s.env, s.d);
     const before = s.d.sent.length;
     await press(s, `lv:${id}:n`, 950);
     expect(s.d.sent).toHaveLength(before + 1);

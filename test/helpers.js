@@ -73,3 +73,12 @@ export function spyEdit(deps, fn) {
   const base = deps.tg.editText;
   deps.tg.editText = async (...a) => { await base(...a); return fn(...a); };
 }
+
+/** 排程時段的 scheduledTime（UTC）：每日 00:00（週二）、週日 01:00、週二／週四 12:30、週六 02:00 */
+export const AT = {
+  daily: Date.parse("2026-06-02T00:00:00Z"),
+  weekly: Date.parse("2026-06-07T01:00:00Z"),
+  deepTue: Date.parse("2026-06-02T12:30:00Z"),
+  deepThu: Date.parse("2026-06-04T12:30:00Z"),
+  deepSat: Date.parse("2026-06-06T02:00:00Z"),
+};

@@ -8,8 +8,7 @@ import { archiveToNotion, notionDepthSupported, notionCheck } from "../src/notio
 import { keyboard, formatReading } from "../src/telegram.js";
 import { MENU_COMMANDS } from "../src/commands.js";
 import * as dbm from "../src/db.js";
-import { makeDb, makeDeps, ENV, msg, R, spyEdit } from "./helpers.js";
-import wrangler from "../wrangler.jsonc?raw";
+import { makeDb, makeDeps, ENV, msg, R, spyEdit, AT } from "./helpers.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -32,7 +31,6 @@ const setup = (over) => {
 };
 const send = (db, d, u) => handleUpdate(u, ENV(db), d);
 const btns = (m) => m.extra.reply_markup.inline_keyboard.flat();
-const DEEP_CRON = "30 12 * * TUE,THU";
 
 const J = (o = {}) => ({ content_type: "新聞資訊", hands_on_minutes: 0, level_override: null, importance: "中", importance_reason: "理由", ...o });
 
@@ -180,7 +178,7 @@ describe("每日推播：只推短讀", () => {
     add(db, { imp: "高" }); // depth 空
     add(db, { imp: "高", depth: "快讀", rubric: 2 }); add(db, { imp: "高", depth: "深讀", rubric: 2 }); // 舊值
     add(db, { imp: "高", depth: "短讀", rubric: 2 }); // 版本太舊
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
     const ids = btns(d.sent[0]).map((b) => b.callback_data).filter((c) => c.startsWith("sk:")).map((c) => Number(c.slice(3)));
     expect(ids).toEqual([s2, s1]);
@@ -188,22 +186,18 @@ describe("每日推播：只推短讀", () => {
   it("只有中讀／長讀／未分類：每日不發訊息", async () => {
     const { db, d } = setup();
     add(db, { depth: "中讀" }); add(db, { depth: "長讀" }); add(db, {}); add(db, { depth: "快讀", rubric: 2 });
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent).toHaveLength(0);
   });
   it("推播卡每則顯示分鐘與重要度理由", async () => {
     const { db, d } = setup();
     const id = add(db, { depth: "短讀", imp: "高" });
     db.raw.prepare("UPDATE items SET est_minutes=3, importance_reason='對應求職面試準備' WHERE id=?").run(id);
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent[0].text).toContain("⏱ 約 3 分鐘・⚡短讀｜重要度：高 (對應求職面試準備)");
   });
 });
 describe("深讀時段", () => {
-  it("cron 設定：免費方案 5 個上限內共 4 個，含深讀兩組", () => {
-    for (const c of ["0 0 * * *", "0 1 * * SUN", DEEP_CRON, "0 2 * * SAT"]) expect(wrangler).toContain(`"${c}"`);
-    expect((wrangler.match(/"[0-9*/, ]+ [^"]+"/g) || []).length).toBe(4);
-  });
   it("一則訊息：上次挑的在最上面（最多 2 則），下面分「中讀」「長讀」兩區、各最多 5 則（重要度高→收藏最早），每則一顆標題按鈕、顯示分鐘與重要度", async () => {
     const { db, d } = setup();
     const p1 = add(db, { depth: "長讀", imp: "低", prog: "2026-02-01T00:00:00Z", title: "進行甲" });
@@ -213,7 +207,7 @@ describe("深讀時段", () => {
     for (const [t, imp, at] of [["長低", "低", "2025-01-01"], ["長高", "高", "2025-02-01"]]) longs.push(add(db, { depth: "長讀", imp, at: `${at}T00:00:00Z`, title: t }));
     add(db, { depth: "短讀", title: "短讀不列" }); add(db, { title: "未分類不列" });
     db.raw.prepare("UPDATE items SET est_minutes=9, importance_reason='理由XYZ' WHERE title='中高一'").run();
-    await runScheduled({ cron: DEEP_CRON }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
     const t = d.sent[0].text;
     expect(t.indexOf("上次挑的")).toBeLessThan(t.indexOf("進行甲"));
@@ -229,11 +223,11 @@ describe("深讀時段", () => {
   it("週六 cron 同樣觸發；沒有候選也沒有進行中 → 不發訊息", async () => {
     const { db, d } = setup();
     add(db, { depth: "短讀" }); add(db, { depth: "深讀", rubric: 2 }); add(db, { depth: "中讀", rubric: 2 });
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, ENV(db), d);
-    await runScheduled({ cron: "0 2 * * SAT" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepSat }, ENV(db), d);
     expect(d.sent).toHaveLength(0);
     add(db, { depth: "長讀" });
-    await runScheduled({ cron: "0 2 * * SAT" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepSat }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
   });
   it("中讀和長讀各自輪替，未出現的低重要度先於上次出現的高重要度", async () => {
@@ -242,12 +236,12 @@ describe("深讀時段", () => {
     const high = ["中讀", "長讀"].flatMap((depth) => Array.from({ length: 5 }, () => add(db, { depth, imp: "高", at: "2026-02-01T00:00:00Z" })));
     const mid = add(db, { depth: "中讀", imp: "低" });
     const long = add(db, { depth: "長讀", imp: "低" });
-    await runScheduled({ cron: DEEP_CRON }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d);
     expect(btns(d.sent[0]).map((b) => b.callback_data)).toEqual([inProgress, ...high].map((id) => `dv:${id}`));
     for (const id of high) expect(row(db, id).last_deep_shown_at).toBeTruthy();
     for (const id of [inProgress, mid, long]) expect(row(db, id).last_deep_shown_at).toBeNull();
 
-    await runScheduled({ cron: "0 2 * * SAT" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepSat }, ENV(db), d);
     const second = btns(d.sent[1]).map((b) => b.callback_data);
     expect(second[1]).toBe(`dv:${mid}`);
     expect(second[6]).toBe(`dv:${long}`);
@@ -260,13 +254,13 @@ describe("深讀時段", () => {
     const { db, d } = setup();
     const id = add(db, { depth: "中讀" });
     d.tg.sendMessage = async () => { throw new Error("telegram unavailable"); };
-    await expect(runScheduled({ cron: DEEP_CRON }, ENV(db), d)).rejects.toThrow("telegram unavailable");
+    await expect(runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d)).rejects.toThrow("telegram unavailable");
     expect(row(db, id).last_deep_shown_at).toBeNull();
   });
   it("只有進行中沒有候選：仍發訊息", async () => {
     const { db, d } = setup();
     add(db, { depth: "長讀", prog: "2026-02-01T00:00:00Z" });
-    await runScheduled({ cron: DEEP_CRON }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d);
     expect(d.sent).toHaveLength(1);
   });
   it("點標題：設 in_progress_at、記 picked(deep)、展開完整導讀卡（三顆按鈕＋原文連結）", async () => {
@@ -606,7 +600,7 @@ describe("單篇編輯（暫存 → 💾 儲存）", () => {
     await press(db, d, `dv:${id}`);
     expect(btns(d.sent[1]).some((b) => b.callback_data === `ed:${id}:p`)).toBe(true);
     const q = add(db, { depth: "短讀" });
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     expect(d.sent.at(-1).extra.reply_markup.inline_keyboard.at(-1).map((b) => b.callback_data)).toEqual([`ed:${q}:d`]);
   });
   it("面板：目前值打 ✅、有「💾 儲存」與「取消」；打開時不寫入任何資料", async () => {
@@ -736,7 +730,7 @@ describe("單篇編輯（暫存 → 💾 儲存）", () => {
     const { db, d } = setup();
     d.marks = []; d.tg.editReplyMarkup = async (c, m, kb) => d.marks.push(kb);
     const a = add(db, { depth: "短讀" }), b = add(db, { depth: "短讀" });
-    await runScheduled({ cron: "0 0 * * *" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.daily }, ENV(db), d);
     const kb0 = d.sent.at(-1).extra.reply_markup;
     await send(db, d, { callback_query: { id: "c", from: { id: 42 }, data: `sk:${a}`, message: { message_id: 101, chat: { id: 42 }, reply_markup: kb0 } } });
     const after = d.marks.at(-1).inline_keyboard;
@@ -870,7 +864,7 @@ describe("/read 分頁", () => {
   it("深讀時段候選仍固定 5 則、不分頁", async () => {
     const { db, d } = setup();
     titles(db, 9, { depth: "長讀" });
-    await runScheduled({ cron: "30 12 * * TUE,THU" }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d);
     expect(btns(d.sent[0]).filter((b) => b.callback_data.startsWith("dv:"))).toHaveLength(5);
     expect(btns(d.sent[0]).some((b) => b.callback_data.startsWith("rp:"))).toBe(false);
   });

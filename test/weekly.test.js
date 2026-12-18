@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { handleUpdate } from "../src/handler.js";
 import worker from "../src/index.js";
-import { makeDb, makeDeps, ENV, msg } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, AT } from "./helpers.js";
 
 const add = (db, m, title, imp, status, tag = "其他", url = null) =>
   db.raw.prepare("INSERT INTO items (chat_id,message_id,src_key,url,original_url,title,selected_tag,importance,status,created_at,depth,depth_rubric) VALUES (42,?,?,?,?,?,?,?,?,?,'短讀',3)").run(m, "k" + m, url, url, title, tag, imp, status, new Date().toISOString());
@@ -29,7 +29,7 @@ describe("/weekly", () => {
     // cron 版
     const sent = [];
     vi.stubGlobal("fetch", vi.fn(async (_u, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ ok: true, result: {} }) }; }));
-    let p; await worker.scheduled({}, { ...ENV(db), TELEGRAM_BOT_TOKEN: "t" }, { waitUntil: (x) => (p = x) });
+    let p; await worker.scheduled({ scheduledTime: AT.weekly }, { ...ENV(db), TELEGRAM_BOT_TOKEN: "t" }, { waitUntil: (x) => (p = x) });
     await p;
     vi.unstubAllGlobals();
     expect(sent.find((b) => b.text)?.text).toBe(manual);

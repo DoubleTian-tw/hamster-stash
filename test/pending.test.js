@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { handleUpdate } from "../src/handler.js";
-import { makeDb, makeDeps, ENV, msg, R } from "./helpers.js";
+import { makeDb, makeDeps, ENV, msg, R, AT } from "./helpers.js";
 import { GeminiError } from "../src/gemini.js";
-import { DAILY_CRON, DEEP_CRONS, runScheduled } from "../src/scheduled.js";
+import { runScheduled } from "../src/scheduled.js";
 
 const cb = (data, mid = 900) => ({ callback_query: { id: "c", from: { id: 42 }, data, message: { message_id: mid, chat: { id: 42 } } } });
 const rows = (db) => db.raw.prepare("SELECT * FROM items ORDER BY id").all();
@@ -100,7 +100,7 @@ describe("/pending 按鈕", () => {
 });
 
 describe("每日自動歸檔", () => {
-  const daily = { cron: DAILY_CRON, scheduledTime: Date.parse("2026-06-02T00:00:00Z") };
+  const daily = { scheduledTime: AT.daily };
   const old = "2026-06-01T11:59:59.999Z";
   const setCreated = (db, id, at = old) => db.raw.prepare("UPDATE items SET created_at=? WHERE id=?").run(at, id);
   const run = (db, d) => runScheduled(daily, ENV(db), d);
@@ -126,7 +126,7 @@ describe("每日自動歸檔", () => {
     db.raw.prepare("UPDATE items SET bot_message_id=NULL, depth=NULL WHERE id=7").run();
     db.raw.prepare("UPDATE items SET archive_started_at=? WHERE id=7").run(old); // 先前的 Worker 已中斷，可重新取得歸檔權
 
-    await runScheduled({ cron: DEEP_CRONS[0], scheduledTime: daily.scheduledTime }, ENV(db), d);
+    await runScheduled({ scheduledTime: AT.deepTue }, ENV(db), d);
     expect(archive).not.toHaveBeenCalled();
     await run(db, d);
 
